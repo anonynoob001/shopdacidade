@@ -1,14 +1,16 @@
-// Shop Carajás - Login & Registration Modal with 2FA Protection
-import { CheckCircle2, Eye, EyeOff, KeyRound, Lock, Mail, Phone, ShieldCheck, ShoppingBag, Store, Truck, User as UserIcon, Wrench, X } from 'lucide-react';
+// Shop Carajás - Login & Registration Modal with 2FA Protection & Password Recovery
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, Lock, Mail, Phone, ShieldCheck, Store, User as UserIcon, Wrench, X } from 'lucide-react';
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useSiteTheme } from '../context/ThemeContext';
+import { apiRequest } from '../services/api';
 import { UserRole } from '../worker/types';
 
 export const AuthModal: React.FC = () => {
   const { isAuthModalOpen, authModalMode, closeAuthModal, login, login2FA, register } = useAuth();
   const { settings } = useSiteTheme();
   const [mode, setMode] = useState<'login' | 'register'>(authModalMode);
+  const [viewMode, setViewMode] = useState<'auth' | 'forgot' | 'reset'>('auth');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -16,7 +18,14 @@ export const AuthModal: React.FC = () => {
   const [role, setRole] = useState<UserRole>('cliente');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Forgot/Reset Password state
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [resetHint, setResetHint] = useState<string | null>(null);
 
   // 2FA state
   const [isTwoFactorStep, setIsTwoFactorStep] = useState(false);
@@ -26,7 +35,10 @@ export const AuthModal: React.FC = () => {
   // Sync mode when modal opens
   React.useEffect(() => {
     setMode(authModalMode);
+    setViewMode('auth');
     setError(null);
+    setSuccessNotice(null);
+    setResetHint(null);
     setIsTwoFactorStep(false);
     setTemp2FAToken(null);
     setTwoFactorCode('');
@@ -37,6 +49,7 @@ export const AuthModal: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessNotice(null);
     setIsSubmitting(true);
 
     try {
@@ -71,11 +84,61 @@ export const AuthModal: React.FC = () => {
     }
   };
 
+  const handleRequestResetCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetEmail.trim()) return;
+    setError(null);
+    setSuccessNotice(null);
+    setIsSubmitting(true);
+
+    try {
+      const res = await apiRequest<{ success: boolean; message: string; email_sent?: boolean }>('/api/auth/forgot-password', {
+        method: 'POST',
+        body: JSON.stringify({ email: resetEmail.trim() })
+      });
+      setResetHint(res.message || 'Solicitação registrada! Digite o código de 6 dígitos e a nova senha.');
+      setViewMode('reset');
+    } catch (err: any) {
+      setError(err?.message || 'Não foi possível solicitar o código.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetEmail.trim() || !resetCode.trim() || !newPassword) return;
+    setError(null);
+    setIsSubmitting(true);
+
+    try {
+      const res = await apiRequest<{ success: boolean; message: string }>('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: resetEmail.trim(),
+          code: resetCode.trim(),
+          new_password: newPassword
+        })
+      });
+      setEmail(resetEmail.trim());
+      setPassword('');
+      setResetCode('');
+      setNewPassword('');
+      setResetHint(null);
+      setViewMode('auth');
+      setMode('login');
+      setSuccessNotice(res.message || 'Senha redefinida com sucesso! Entre com sua nova senha.');
+    } catch (err: any) {
+      setError(err?.message || 'Código inválido ou expirado.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const roleOptions: Array<{ id: UserRole; title: string; subtitle: string; icon: any }> = [
-    { id: 'cliente', title: 'Comprador / Cliente', subtitle: 'Compre em lojas e contrate serviços', icon: UserIcon },
-    { id: 'lojista', title: 'Comerciante / Lojista', subtitle: 'Tenha sua loja virtual em Canaã', icon: Store },
-    { id: 'prestador', title: 'Prestador de Serviços', subtitle: 'Receba orçamentos e agendamentos', icon: Wrench },
-    { id: 'entregador', title: 'Entregador Parceiro', subtitle: 'Faça entregas e coletas na cidade', icon: Truck }
+    { id: 'cliente', title: 'Cliente', subtitle: 'Compre e contrate', icon: UserIcon },
+    { id: 'lojista', title: 'Lojista', subtitle: 'Sua loja em Canaã', icon: Store },
+    { id: 'prestador', title: 'Prestador', subtitle: 'Orçamentos locais', icon: Wrench }
   ];
 
   return (
@@ -99,6 +162,10 @@ export const AuthModal: React.FC = () => {
             <h3 className="text-base font-bold text-white tracking-tight">
               {isTwoFactorStep
                 ? 'Verificação em Duas Etapas'
+                : viewMode === 'forgot'
+                ? 'Recuperar Acesso'
+                : viewMode === 'reset'
+                ? 'Definir Nova Senha'
                 : mode === 'login'
                 ? 'Acessar Shop da Cidade'
                 : 'Criar Nova Conta'}
@@ -111,6 +178,13 @@ export const AuthModal: React.FC = () => {
           <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-medium flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
             <span>{error}</span>
+          </div>
+        )}
+
+        {successNotice && (
+          <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-medium flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{successNotice}</span>
           </div>
         )}
 
@@ -174,13 +248,145 @@ export const AuthModal: React.FC = () => {
               &larr; Voltar e trocar de conta
             </button>
           </form>
+        ) : viewMode === 'forgot' ? (
+          <form onSubmit={handleRequestResetCode} className="space-y-4 text-xs">
+            <p className="text-slate-300 leading-relaxed">
+              Informe o e-mail da sua conta para gerar um código temporário de <strong>6 dígitos</strong> válido por 15 minutos.
+            </p>
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">E-mail cadastrado</label>
+              <div className="relative">
+                <input
+                  type="email"
+                  required
+                  autoFocus
+                  value={resetEmail}
+                  onChange={e => setResetEmail(e.target.value)}
+                  placeholder="seuemail@exemplo.com"
+                  className="w-full pl-9 pr-3 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-[#0047F7] focus:ring-1 focus:ring-[#0047F7]"
+                />
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSubmitting || !resetEmail.trim()}
+              style={{
+                backgroundColor: 'var(--theme-accent)',
+                color: 'var(--theme-accent-text)'
+              }}
+              className="w-full py-3 rounded-xl hover:brightness-110 font-black text-sm shadow-lg transition disabled:opacity-50 cursor-pointer"
+            >
+              {isSubmitting ? 'Gerando código...' : 'Solicitar Código de Recuperação'}
+            </button>
+
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={() => { setViewMode('auth'); setError(null); }}
+                className="text-slate-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Voltar ao login
+              </button>
+              <button
+                type="button"
+                onClick={() => { setViewMode('reset'); setError(null); }}
+                className="text-amber-400 hover:text-amber-300 font-semibold cursor-pointer"
+              >
+                Já tenho um código
+              </button>
+            </div>
+          </form>
+        ) : viewMode === 'reset' ? (
+          <form onSubmit={handleResetPasswordSubmit} className="space-y-4 text-xs">
+            {resetHint && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px] leading-relaxed">
+                {resetHint}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">E-mail da conta</label>
+              <div className="relative">
+                <input
+                  type="email"
+                  required
+                  value={resetEmail}
+                  onChange={e => setResetEmail(e.target.value)}
+                  placeholder="seuemail@exemplo.com"
+                  className="w-full pl-9 pr-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-[#0047F7]"
+                />
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Código de 6 dígitos</label>
+              <div className="relative">
+                <input
+                  type="text"
+                  required
+                  maxLength={6}
+                  value={resetCode}
+                  onChange={e => setResetCode(e.target.value.replace(/\D/g, ''))}
+                  placeholder="000000"
+                  className="w-full pl-10 pr-3 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-white text-center text-base font-mono font-bold tracking-widest placeholder-slate-500 focus:outline-none focus:border-[#0047F7]"
+                />
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Nova Senha (mín. 6 caracteres)</label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={e => setNewPassword(e.target.value)}
+                  placeholder="Crie uma nova senha"
+                  className="w-full pl-9 pr-10 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-[#0047F7]"
+                />
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-200"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSubmitting || resetCode.length < 6 || newPassword.length < 6}
+              style={{
+                backgroundColor: 'var(--theme-accent)',
+                color: 'var(--theme-accent-text)'
+              }}
+              className="w-full py-3 rounded-xl hover:brightness-110 font-black text-sm shadow-lg transition disabled:opacity-50 cursor-pointer"
+            >
+              {isSubmitting ? 'Salvando...' : 'Redefinir Senha'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => { setViewMode('forgot'); setError(null); }}
+              className="w-full py-1.5 text-center text-slate-400 hover:text-white text-xs cursor-pointer"
+            >
+              &larr; Solicitar novo código
+            </button>
+          </form>
         ) : (
           <>
             {/* Tab switcher */}
             <div className="grid grid-cols-2 p-1 bg-slate-800/80 rounded-xl mb-5 text-xs font-semibold">
               <button
                 type="button"
-                onClick={() => { setMode('login'); setError(null); }}
+                onClick={() => { setMode('login'); setError(null); setSuccessNotice(null); }}
                 style={mode === 'login' ? { backgroundColor: 'var(--theme-primary)', color: 'var(--theme-primary-text)' } : undefined}
                 className={`py-2 rounded-lg transition cursor-pointer font-bold ${
                   mode === 'login' ? 'shadow-md' : 'text-slate-400 hover:text-white'
@@ -190,7 +396,7 @@ export const AuthModal: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => { setMode('register'); setError(null); }}
+                onClick={() => { setMode('register'); setError(null); setSuccessNotice(null); }}
                 style={mode === 'register' ? { backgroundColor: 'var(--theme-primary)', color: 'var(--theme-primary-text)' } : undefined}
                 className={`py-2 rounded-lg transition cursor-pointer font-bold ${
                   mode === 'register' ? 'shadow-md' : 'text-slate-400 hover:text-white'
@@ -205,7 +411,7 @@ export const AuthModal: React.FC = () => {
                 <>
                   <div>
                     <label className="block text-slate-300 font-medium mb-1">Qual o seu objetivo?</label>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       {roleOptions.map(opt => {
                         const Icon = opt.icon;
                         const isSelected = role === opt.id;
@@ -222,7 +428,7 @@ export const AuthModal: React.FC = () => {
                           >
                             <div className="flex items-center gap-1.5">
                               <Icon className={`w-3.5 h-3.5 ${isSelected ? 'text-[#FA4802]' : 'text-slate-400'}`} />
-                              <span className="font-bold text-[11px] truncate">{opt.title.split('/')[0]}</span>
+                              <span className="font-bold text-[11px] truncate">{opt.title}</span>
                             </div>
                             <span className="text-[10px] text-slate-400 leading-tight">{opt.subtitle}</span>
                           </button>
@@ -278,7 +484,23 @@ export const AuthModal: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">Senha</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-slate-300 font-medium">Senha</label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetEmail(email);
+                        setError(null);
+                        setSuccessNotice(null);
+                        setViewMode('forgot');
+                      }}
+                      className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                    >
+                      Esqueci minha senha?
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}

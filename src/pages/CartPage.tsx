@@ -35,14 +35,24 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
   const [customerName, setCustomerName] = useState(user?.name || '');
   const [customerEmail, setCustomerEmail] = useState(user?.email || '');
   const [customerPhone, setCustomerPhone] = useState(user?.phone || '');
+  const [customerCpfCnpj, setCustomerCpfCnpj] = useState('');
 
   // Shipping address
   const [street, setStreet] = useState('');
   const [number, setNumber] = useState('');
   const [neighborhood, setNeighborhood] = useState('Centro');
+  const [zipCode, setZipCode] = useState('68537-000');
   const [complement, setComplement] = useState('');
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
+
+  // Online Credit Card fields (when paymentMethod === 'credit_card')
+  const [cardHolderName, setCardHolderName] = useState('');
+  const [cardNumber, setCardNumber] = useState('');
+  const [cardExpiryMonth, setCardExpiryMonth] = useState('');
+  const [cardExpiryYear, setCardExpiryYear] = useState('');
+  const [cardCcv, setCardCcv] = useState('');
+  const [installments, setInstallments] = useState(1);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,23 +115,45 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
       return;
     }
 
+    const cpfDigits = customerCpfCnpj.replace(/\D/g, '');
+    if (paymentMethod === 'credit_card') {
+      if (cpfDigits.length !== 11 && cpfDigits.length !== 14) {
+        setError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para pagamento com cartão online.');
+        return;
+      }
+      if (!cardHolderName.trim() || cardNumber.replace(/\D/g, '').length < 13 || !cardExpiryMonth || !cardExpiryYear || cardCcv.length < 3) {
+        setError('Preencha corretamente todos os dados do cartão de crédito.');
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     try {
       const payload = {
         customer_name: customerName,
         customer_email: customerEmail,
         customer_phone: customerPhone,
+        customer_cpf_cnpj: cpfDigits || undefined,
         delivery_type: deliveryType,
         shipping_address: deliveryType === 'delivery' ? {
           street,
           number: number || 'S/N',
           neighborhood,
+          zip_code: zipCode.replace(/\D/g, '') || '68537000',
           complement,
           reference_point: reference,
           city: 'Canaã dos Carajás',
           state: 'PA'
         } : null,
         payment_method: paymentMethod,
+        credit_card: paymentMethod === 'credit_card' ? {
+          holderName: cardHolderName.trim(),
+          number: cardNumber.replace(/\D/g, ''),
+          expiryMonth: cardExpiryMonth.padStart(2, '0'),
+          expiryYear: cardExpiryYear.length === 2 ? `20${cardExpiryYear}` : cardExpiryYear,
+          ccv: cardCcv.trim()
+        } : undefined,
+        installments: paymentMethod === 'credit_card' ? installments : 1,
         items: items.map(it => ({
           product_id: it.product_id,
           quantity: it.quantity,
@@ -130,10 +162,16 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
         notes
       };
 
-      const res = await apiRequest<{ success: boolean; orderCode: string; orderId: string }>('/api/orders', {
+      const res = await apiRequest<{ success: boolean; orderCode: string; orderId: string; accessToken?: string }>('/api/orders', {
         method: 'POST',
         body: JSON.stringify(payload)
       });
+
+      if (res.accessToken) {
+        try {
+          sessionStorage.setItem(`order_token_${res.orderCode}`, res.accessToken);
+        } catch {}
+      }
 
       clearCart();
       onNavigate('order-confirmation', res.orderCode);
@@ -369,15 +407,27 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                   </div>
                 </div>
 
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Ponto de Referência</label>
-                  <input
-                    type="text"
-                    value={reference}
-                    onChange={e => setReference(e.target.value)}
-                    placeholder="Próximo à padaria, igreja, praça, etc."
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">CEP (Canaã dos Carajás)</label>
+                    <input
+                      type="text"
+                      value={zipCode}
+                      onChange={e => setZipCode(e.target.value)}
+                      placeholder="68537-000"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Ponto de Referência</label>
+                    <input
+                      type="text"
+                      value={reference}
+                      onChange={e => setReference(e.target.value)}
+                      placeholder="Próximo à padaria, igreja, praça, etc."
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
                 </div>
               </div>
             )}
@@ -413,16 +463,29 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">E-mail *</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  CPF ou CNPJ {paymentMethod === 'credit_card' ? '*' : '(opcional)'}
+                </label>
                 <input
-                  type="email"
-                  required
-                  value={customerEmail}
-                  onChange={e => setCustomerEmail(e.target.value)}
-                  placeholder="email@exemplo.com"
+                  type="text"
+                  required={paymentMethod === 'credit_card'}
+                  value={customerCpfCnpj}
+                  onChange={e => setCustomerCpfCnpj(e.target.value)}
+                  placeholder="000.000.000-00"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
                 />
               </div>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">E-mail *</label>
+              <input
+                type="email"
+                required
+                value={customerEmail}
+                onChange={e => setCustomerEmail(e.target.value)}
+                placeholder="email@exemplo.com"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
+              />
             </div>
           </div>
 
@@ -457,6 +520,108 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 </div>
                 <input type="radio" checked={paymentMethod === 'pix'} readOnly className="accent-[var(--theme-primary)]" />
               </label>
+
+              <label
+                onClick={() => setPaymentMethod('credit_card')}
+                style={
+                  paymentMethod === 'credit_card'
+                    ? {
+                        borderColor: 'var(--theme-primary)',
+                        backgroundColor: 'color-mix(in srgb, var(--theme-primary) 10%, transparent)'
+                      }
+                    : { borderColor: 'var(--theme-card-border)' }
+                }
+                className="p-3 rounded-xl border flex items-center justify-between cursor-pointer transition"
+              >
+                <div className="flex items-center gap-2.5">
+                  <CreditCard style={{ color: 'var(--theme-primary)' }} className="w-4 h-4" />
+                  <div>
+                    <span className="font-bold text-[var(--theme-text-primary)] block">Cartão de Crédito Online (até 12x)</span>
+                    <span className="text-[10px] text-[var(--theme-text-secondary)]">Aprovação online segura via Asaas com split automático</span>
+                  </div>
+                </div>
+                <input type="radio" checked={paymentMethod === 'credit_card'} readOnly className="accent-[var(--theme-primary)]" />
+              </label>
+
+              {paymentMethod === 'credit_card' && (
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-slate-900">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Nome impresso no cartão *</label>
+                    <input
+                      type="text"
+                      required
+                      value={cardHolderName}
+                      onChange={e => setCardHolderName(e.target.value)}
+                      placeholder="NOME COMO NO CARTÃO"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Número do Cartão *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={19}
+                      value={cardNumber}
+                      onChange={e => setCardNumber(e.target.value)}
+                      placeholder="0000 0000 0000 0000"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Mês *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={2}
+                        value={cardExpiryMonth}
+                        onChange={e => setCardExpiryMonth(e.target.value.replace(/\D/g, ''))}
+                        placeholder="MM"
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Ano *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={4}
+                        value={cardExpiryYear}
+                        onChange={e => setCardExpiryYear(e.target.value.replace(/\D/g, ''))}
+                        placeholder="AAAA"
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">CVV *</label>
+                      <input
+                        type="password"
+                        required
+                        maxLength={4}
+                        value={cardCcv}
+                        onChange={e => setCardCcv(e.target.value.replace(/\D/g, ''))}
+                        placeholder="123"
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Parcelamento</label>
+                    <select
+                      value={installments}
+                      onChange={e => setInstallments(parseInt(e.target.value) || 1)}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 10, 12].map(n => (
+                        <option key={n} value={n}>
+                          {n}x de {formatBRL(finalTotal / n)} {n === 1 ? '(à vista)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
 
               <label
                 onClick={() => setPaymentMethod('delivery_card')}

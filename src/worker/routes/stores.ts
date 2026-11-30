@@ -98,7 +98,7 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
       return { status: 401, data: { error: 'Autenticação necessária.' } };
     }
 
-    const { name, category, phone, whatsapp, street, number, neighborhood, description, delivery_fee_base, free_delivery_minimum } = body || {};
+    const { name, category, phone, whatsapp, street, number, neighborhood, description, delivery_fee_base, free_delivery_minimum, asaas_wallet_id } = body || {};
     if (!name || !category || !neighborhood) {
       return { status: 400, data: { error: 'Nome da loja, categoria e bairro são obrigatórios.' } };
     }
@@ -111,15 +111,16 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
         id, user_id, name, slug, logo_url, banner_url, description, category,
         phone, whatsapp, street, number, neighborhood, city, state, zip_code,
         is_open, accepts_pickup, accepts_delivery, delivery_fee_base, delivery_time_min,
-        free_delivery_minimum, plan_id, status, is_featured
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Canaã dos Carajás', 'PA', '68537-000', 1, 1, 1, ?, '30-50 min', ?, 'plan_store_free', 'active', 0)
+        free_delivery_minimum, asaas_wallet_id, plan_id, status, is_featured
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Canaã dos Carajás', 'PA', '68537-000', 1, 1, 1, ?, '30-50 min', ?, ?, 'plan_store_free', 'active', 0)
     `).bind(
       storeId, user.id, name, slug,
       body?.logo_url || 'https://images.unsplash.com/photo-1581783342308-f792dbdd27c5?w=300&h=300&fit=crop&q=80',
       body?.banner_url || 'https://images.unsplash.com/photo-1504307651254-35680f356dfd?w=1200&h=400&fit=crop&q=80',
       description || 'Loja oficial em Canaã dos Carajás', category,
       phone || null, whatsapp || null, street || null, number || null, neighborhood,
-      Number(delivery_fee_base) || 7.00, Number(free_delivery_minimum) || 150.00
+      Number(delivery_fee_base) || 7.00, Number(free_delivery_minimum) || 150.00,
+      asaas_wallet_id ? String(asaas_wallet_id).trim() : null
     ).run();
 
     // Ensure user role is updated to lojista if was cliente
@@ -143,7 +144,8 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
       is_open, accepts_pickup, accepts_delivery, delivery_fee_base,
       delivery_time_min, free_delivery_minimum, logo_url, banner_url,
       slug, custom_announcement, instagram,
-      opening_hours_json, neighborhood_fees_json
+      theme_color_primary, theme_color_secondary,
+      opening_hours_json, neighborhood_fees_json, asaas_wallet_id
     } = body || {};
 
     let cleanSlug = slug ? String(slug).toLowerCase().trim().replace(/[^a-z0-9-_]/g, '-') : undefined;
@@ -176,8 +178,11 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
         logo_url = COALESCE(?, logo_url),
         banner_url = COALESCE(?, banner_url),
         custom_announcement = COALESCE(?, custom_announcement),
+        theme_color_primary = COALESCE(?, theme_color_primary),
+        theme_color_secondary = COALESCE(?, theme_color_secondary),
         opening_hours_json = COALESCE(?, opening_hours_json),
         neighborhood_fees_json = COALESCE(?, neighborhood_fees_json),
+        asaas_wallet_id = COALESCE(?, asaas_wallet_id),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).bind(
@@ -190,8 +195,11 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
       free_delivery_minimum !== undefined ? Number(free_delivery_minimum) : null,
       logo_url, banner_url,
       custom_announcement !== undefined ? (custom_announcement || null) : null,
+      theme_color_primary || null,
+      theme_color_secondary || null,
       opening_hours_json !== undefined ? (typeof opening_hours_json === 'string' ? opening_hours_json : JSON.stringify(opening_hours_json)) : null,
       neighborhood_fees_json !== undefined ? (typeof neighborhood_fees_json === 'string' ? neighborhood_fees_json : JSON.stringify(neighborhood_fees_json)) : null,
+      asaas_wallet_id !== undefined ? (String(asaas_wallet_id).trim() || null) : null,
       store.id
     ).run();
 
@@ -222,6 +230,23 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
     const store = await db.prepare('SELECT * FROM stores WHERE user_id = ?').bind(user.id).first<any>();
     if (!store) return { status: 400, data: { error: 'Você ainda não possui uma loja cadastrada.' } };
 
+    // Enforce plan product limit
+    const planRow = await db.prepare('SELECT id, name, product_limit FROM subscription_plans WHERE id = ?')
+      .bind(store.plan_id || 'plan_store_free').first<any>();
+    const maxProducts = Number(planRow?.product_limit) || 25;
+    const countRow = await db.prepare('SELECT COUNT(*) as total FROM products WHERE store_id = ? AND is_active = 1')
+      .bind(store.id).first<{ total: number }>();
+    const currentCount = countRow?.total || 0;
+
+    if (currentCount >= maxProducts) {
+      return {
+        status: 403,
+        data: {
+          error: `Limite de ${maxProducts} produtos ativos atingido no plano "${planRow?.name || 'Lojista Inicial'}". Faça upgrade na aba "Plano & Assinatura" para cadastrar mais produtos.`
+        }
+      };
+    }
+
     const { name, category_id, description, price, promotional_price, stock_quantity, image_url, sku, weight_kg } = body || {};
     if (!name || !price || !category_id) {
       return { status: 400, data: { error: 'Nome, preço e categoria são obrigatórios.' } };
@@ -251,11 +276,30 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
   const prodMatch = path.match(/^\/api\/merchant\/products\/([a-zA-Z0-9_-]+)$/);
   if (method === 'PUT' && prodMatch) {
     if (!user) return { status: 401, data: { error: 'Autenticação necessária.' } };
-    const store = await db.prepare('SELECT id FROM stores WHERE user_id = ?').bind(user.id).first<any>();
+    const store = await db.prepare('SELECT id, plan_id FROM stores WHERE user_id = ?').bind(user.id).first<any>();
     if (!store) return { status: 403, data: { error: 'Acesso negado.' } };
 
     const prodId = prodMatch[1];
+    const existingProd = await db.prepare('SELECT id, is_active FROM products WHERE id = ? AND store_id = ?').bind(prodId, store.id).first<any>();
+    if (!existingProd) return { status: 404, data: { error: 'Produto não encontrado.' } };
+
     const { name, category_id, description, price, promotional_price, stock_quantity, image_url, sku, is_active } = body || {};
+
+    if ((is_active === true || is_active === 1) && !existingProd.is_active) {
+      const planRow = await db.prepare('SELECT id, name, product_limit FROM subscription_plans WHERE id = ?')
+        .bind(store.plan_id || 'plan_store_free').first<any>();
+      const maxProducts = Number(planRow?.product_limit) || 25;
+      const countRow = await db.prepare('SELECT COUNT(*) as total FROM products WHERE store_id = ? AND is_active = 1')
+        .bind(store.id).first<{ total: number }>();
+      if ((countRow?.total || 0) >= maxProducts) {
+        return {
+          status: 403,
+          data: {
+            error: `Limite de ${maxProducts} produtos ativos atingido no plano "${planRow?.name || 'Lojista Inicial'}". Faça upgrade para reativar este produto.`
+          }
+        };
+      }
+    }
 
     await db.prepare(`
       UPDATE products SET
@@ -334,14 +378,22 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
       return { status: 400, data: { error: 'Status de pedido inválido.' } };
     }
 
+    const currentSub = await db.prepare('SELECT id, status FROM sub_orders WHERE id = ? AND store_id = ?')
+      .bind(subOrderId, store.id).first<any>();
+    if (!currentSub) {
+      return { status: 404, data: { error: 'Sub-pedido não encontrado para esta loja.' } };
+    }
+
     await db.prepare('UPDATE sub_orders SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND store_id = ?')
       .bind(status, subOrderId, store.id).run();
 
-    // If order became ready_for_pickup and delivery_model is platform_courier, ensure delivery is in waiting_courier
-    if (status === 'ready_for_pickup') {
-      const subOrder = await db.prepare('SELECT * FROM sub_orders WHERE id = ?').bind(subOrderId).first<any>();
-      if (subOrder && subOrder.delivery_model === 'platform_courier') {
-        await db.prepare("UPDATE deliveries SET status = 'waiting_courier' WHERE sub_order_id = ? AND status = 'waiting_courier'").bind(subOrderId).run();
+    // Restore stock when transitioning from an active order into cancelled
+    if (status === 'cancelled' && currentSub.status !== 'cancelled') {
+      const { results: items } = await db.prepare('SELECT product_id, quantity FROM order_items WHERE sub_order_id = ?')
+        .bind(subOrderId).all<any>();
+      for (const it of items || []) {
+        await db.prepare('UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?')
+          .bind(it.quantity, it.product_id).run();
       }
     }
 
@@ -357,6 +409,10 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
         status: 200,
         data: {
           analytics: {
+            totalOrders: 0,
+            grossSales: 0,
+            totalCommissions: 0,
+            netEarnings: 0,
             total_orders: 0,
             gross_sales: 0,
             total_commissions: 0,
@@ -376,7 +432,21 @@ export async function handleStoresRoutes(req: { method: string; path: string; qu
       WHERE store_id = ? AND status != 'cancelled'
     `).bind(store.id).first<any>();
 
-    return { status: 200, data: { analytics: stats } };
+    return {
+      status: 200,
+      data: {
+        analytics: {
+          totalOrders: Number(stats?.total_orders || 0),
+          grossSales: Number(stats?.gross_sales || 0),
+          totalCommissions: Number(stats?.total_commissions || 0),
+          netEarnings: Number(stats?.net_earnings || 0),
+          total_orders: Number(stats?.total_orders || 0),
+          gross_sales: Number(stats?.gross_sales || 0),
+          total_commissions: Number(stats?.total_commissions || 0),
+          net_earnings: Number(stats?.net_earnings || 0)
+        }
+      }
+    };
   }
 
   return null;

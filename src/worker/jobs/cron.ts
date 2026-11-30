@@ -31,7 +31,11 @@ export async function runCronTasks(db: DatabaseAdapter): Promise<{ expiredQuotes
     WHERE end_date IS NOT NULL AND end_date < date('now')
   `).run();
 
-  console.log('[Shop Carajás Cron] Completed scheduled tasks successfully.');
+  // 5. Cleanup expired 2FA temp tokens, rate-limit entries, and password reset codes
+  await db.prepare('DELETE FROM auth_state WHERE expires_at < ?').bind(Date.now()).run().catch(() => {});
+  await db.prepare('DELETE FROM password_resets WHERE used = 1 OR expires_at < CURRENT_TIMESTAMP').run().catch(() => {});
+
+  console.log('[Shop da Cidade Cron] Completed scheduled tasks successfully.');
   return {
     expiredQuotes: quoteResult.meta?.changes || 0,
     expiredSessions: sessionResult.meta?.changes || 0,

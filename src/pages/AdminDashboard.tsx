@@ -1,4 +1,4 @@
-// Shop da Cidade - Central Admin Dashboard (Superadmin & Admin) with Live Theme Customizer & Supabase Integration
+// Shop da Cidade - Central Admin Dashboard (Superadmin & Admin) with Live Theme Customizer
 import {
   AlertCircle,
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Crown,
   Database,
   DollarSign,
   Download,
@@ -49,7 +50,7 @@ import {
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_SITE_COLORS, useSiteTheme } from '../context/ThemeContext';
-import { apiRequest, formatBRL, formatDateBR, STORE_CATEGORIES } from '../services/api';
+import { apiRequest, formatBRL, formatDateBR, STORE_CATEGORIES, uploadImageToServer } from '../services/api';
 import { AuditLog, PromotionalBanner, ServiceProvider, Store as StoreType, User } from '../worker/types';
 
 interface AdminDashboardProps {
@@ -430,6 +431,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const { settings: globalSiteSettings, updateSettingsState, refreshSettings: refreshGlobalTheme } = useSiteTheme();
   const siteLogoInputRef = useRef<HTMLInputElement | null>(null);
   const [isUploadingSiteLogo, setIsUploadingSiteLogo] = useState(false);
+  const [siteLogoError, setSiteLogoError] = useState<string | null>(null);
+  const [generatingResetForUserId, setGeneratingResetForUserId] = useState<string | null>(null);
+  const [generatedResetInfo, setGeneratedResetInfo] = useState<{
+    userId: string;
+    userName: string;
+    email: string;
+    code: string;
+    expiresMinutes: number;
+  } | null>(null);
+  const [usersTabError, setUsersTabError] = useState<string | null>(null);
+  const [copiedResetCode, setCopiedResetCode] = useState(false);
 
   // Admin Security & 2FA Gate State
   const [adminEmail, setAdminEmail] = useState('');
@@ -448,15 +460,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [bannersList, setBannersList] = useState<PromotionalBanner[]>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [activeTab, setActiveTab] = useState<'kpis' | 'settings' | 'asaas' | 'stores' | 'users' | 'providers' | 'banners' | 'logs'>('kpis');
+  const [activeTab, setActiveTab] = useState<'kpis' | 'settings' | 'asaas' | 'plans' | 'stores' | 'users' | 'providers' | 'banners' | 'logs'>('kpis');
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsSaveSuccess, setSettingsSaveSuccess] = useState(false);
+  const [adminFeedback, setAdminFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [copiedPixSim, setCopiedPixSim] = useState(false);
+
+  // Launch Readiness & Demo Reset state
+  const [launchChecks, setLaunchChecks] = useState<Array<{ id: string; label: string; ok: boolean; critical: boolean; detail: string }>>([]);
+  const [launchSummary, setLaunchSummary] = useState<any>(null);
+  const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+  const [resetConfirmPhrase, setResetConfirmPhrase] = useState('');
+  const [isResettingDemo, setIsResettingDemo] = useState(false);
+  const [resetDemoMessage, setResetDemoMessage] = useState('');
+  const [resetDemoError, setResetDemoError] = useState('');
+
+  // Plans & Subscriptions Management state
+  const [adminPlans, setAdminPlans] = useState<any[]>([]);
+  const [adminSubscriptions, setAdminSubscriptions] = useState<any[]>([]);
+  const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
+  const [activatingSubId, setActivatingSubId] = useState<string | null>(null);
 
   // Asaas Payment Integration state
   const [asaasApiKey, setAsaasApiKey] = useState('');
+  const [asaasConfigured, setAsaasConfigured] = useState(false);
+  const [asaasApiKeyMasked, setAsaasApiKeyMasked] = useState('');
   const [asaasEnvironment, setAsaasEnvironment] = useState<'sandbox' | 'production'>('sandbox');
   const [asaasWebhookToken, setAsaasWebhookToken] = useState('');
+  const [asaasHasWebhookToken, setAsaasHasWebhookToken] = useState(false);
+  const [asaasWebhookTokenMasked, setAsaasWebhookTokenMasked] = useState('');
+  const [asaasUsingEnvKey, setAsaasUsingEnvKey] = useState(false);
   const [asaasCommissionPercent, setAsaasCommissionPercent] = useState('8.0');
   const [isSavingAsaas, setIsSavingAsaas] = useState(false);
   const [asaasSaveMessage, setAsaasSaveMessage] = useState('');
@@ -642,6 +676,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       setSettings(setRes.settings || {});
       setAuditLogs(logsRes.logs || []);
 
+      // Load Launch Readiness & Plans
+      try {
+        const [readyRes, plansRes] = await Promise.all([
+          apiRequest<{ checks: any[]; summary: any }>('/api/admin/launch-readiness'),
+          apiRequest<{ plans: any[]; subscriptions: any[] }>('/api/admin/plans')
+        ]);
+        setLaunchChecks(readyRes.checks || []);
+        setLaunchSummary(readyRes.summary || null);
+        setAdminPlans(plansRes.plans || []);
+        setAdminSubscriptions(plansRes.subscriptions || []);
+      } catch {}
+
 
       // Load Asaas configuration
       try {
@@ -649,11 +695,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
           isConfigured: boolean;
           environment: 'sandbox' | 'production';
           hasWebhookToken: boolean;
+          webhookTokenMasked?: string;
           defaultCommissionPercent: number;
           apiKeyMasked: string;
+          usingEnvKey?: boolean;
         }>('/api/payments/config');
         if (asaasRes) {
+          setAsaasConfigured(Boolean(asaasRes.isConfigured));
+          setAsaasApiKeyMasked(asaasRes.apiKeyMasked || '');
           setAsaasEnvironment(asaasRes.environment || 'sandbox');
+          setAsaasHasWebhookToken(Boolean(asaasRes.hasWebhookToken));
+          setAsaasWebhookTokenMasked(asaasRes.webhookTokenMasked || '');
+          setAsaasUsingEnvKey(Boolean(asaasRes.usingEnvKey));
           setAsaasCommissionPercent(String(asaasRes.defaultCommissionPercent || 8.0));
         }
       } catch {
@@ -670,7 +723,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     setIsSavingAsaas(true);
     setAsaasSaveMessage('');
     try {
-      await apiRequest('/api/payments/config', {
+      const res = await apiRequest<{
+        success: boolean;
+        isConfigured: boolean;
+        apiKeyMasked: string;
+        hasWebhookToken: boolean;
+        webhookTokenMasked: string;
+        message?: string;
+      }>('/api/payments/config', {
         method: 'POST',
         body: JSON.stringify({
           apiKey: asaasApiKey,
@@ -679,12 +739,82 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
           defaultCommissionPercent: parseFloat(asaasCommissionPercent) || 8.0
         })
       });
-      setAsaasSaveMessage('Configurações do Asaas salvas com sucesso!');
+      if (res) {
+        setAsaasConfigured(Boolean(res.isConfigured));
+        setAsaasApiKeyMasked(res.apiKeyMasked || '');
+        setAsaasHasWebhookToken(Boolean(res.hasWebhookToken));
+        setAsaasWebhookTokenMasked(res.webhookTokenMasked || '');
+      }
+      setAsaasApiKey('');
+      setAsaasWebhookToken('');
+      setAsaasSaveMessage(res?.message || 'Configurações do Asaas salvas com segurança no servidor!');
       setTimeout(() => setAsaasSaveMessage(''), 4000);
     } catch (err: any) {
-      alert(err?.message || 'Erro ao salvar configurações do Asaas.');
+      setAdminFeedback({ type: 'error', message: err?.message || 'Erro ao salvar configurações do Asaas.' });
     } finally {
       setIsSavingAsaas(false);
+    }
+  };
+
+  const handleSavePlan = async (plan: any) => {
+    setSavingPlanId(plan.id);
+    setAdminFeedback(null);
+    try {
+      await apiRequest(`/api/admin/plans/${plan.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: plan.name,
+          price: Number(plan.price),
+          product_limit: Number(plan.product_limit),
+          commission_discount_percent: Number(plan.commission_discount_percent),
+          is_active: plan.is_active ? 1 : 0
+        })
+      });
+      setAdminFeedback({ type: 'success', message: `Plano "${plan.name}" atualizado com sucesso!` });
+      setTimeout(() => setAdminFeedback(null), 3500);
+      await loadAdminData();
+    } catch (err: any) {
+      setAdminFeedback({ type: 'error', message: err?.message || 'Falha ao atualizar plano.' });
+    } finally {
+      setSavingPlanId(null);
+    }
+  };
+
+  const handleActivateSub = async (subId: string) => {
+    setActivatingSubId(subId);
+    setAdminFeedback(null);
+    try {
+      await apiRequest(`/api/subscriptions/${subId}/activate`, { method: 'POST' });
+      setAdminFeedback({ type: 'success', message: 'Assinatura ativada com sucesso!' });
+      setTimeout(() => setAdminFeedback(null), 3500);
+      await loadAdminData();
+    } catch (err: any) {
+      setAdminFeedback({ type: 'error', message: err?.message || 'Falha ao ativar assinatura.' });
+    } finally {
+      setActivatingSubId(null);
+    }
+  };
+
+  const handleResetDemoData = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsResettingDemo(true);
+    setResetDemoMessage('');
+    setResetDemoError('');
+    try {
+      const res = await apiRequest<{ success: boolean; message: string }>('/api/admin/reset-demo-data', {
+        method: 'POST',
+        body: JSON.stringify({ confirmPhrase: resetConfirmPhrase.trim() })
+      });
+      setResetDemoMessage(res.message);
+      setResetConfirmPhrase('');
+      setTimeout(() => {
+        setIsResetModalOpen(false);
+        loadAdminData();
+      }, 1600);
+    } catch (err: any) {
+      setResetDemoError(err?.message || 'Erro ao limpar dados de demonstração.');
+    } finally {
+      setIsResettingDemo(false);
     }
   };
 
@@ -770,6 +900,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   }, [user]);
 
   const handleUpdateUser = async (userId: string, role: string, is_active: number) => {
+    setUsersTabError(null);
     try {
       await apiRequest(`/api/admin/users/${userId}`, {
         method: 'PATCH',
@@ -777,11 +908,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       });
       await loadAdminData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao atualizar usuário.');
+      setUsersTabError(err?.message || 'Falha ao atualizar usuário.');
+    }
+  };
+
+  const handleGenerateUserResetCode = async (targetUser: User) => {
+    setUsersTabError(null);
+    setGeneratingResetForUserId(targetUser.id);
+    setCopiedResetCode(false);
+    try {
+      const res = await apiRequest<{ success: boolean; email: string; code: string; expires_minutes: number }>(
+        `/api/admin/users/${targetUser.id}/reset-code`,
+        { method: 'POST' }
+      );
+      setGeneratedResetInfo({
+        userId: targetUser.id,
+        userName: targetUser.name,
+        email: res.email || targetUser.email,
+        code: res.code,
+        expiresMinutes: res.expires_minutes || 15
+      });
+    } catch (err: any) {
+      setUsersTabError(err?.message || 'Falha ao gerar código de recuperação.');
+    } finally {
+      setGeneratingResetForUserId(null);
     }
   };
 
   const handleUpdateStore = async (storeId: string, status?: string, is_featured?: number, category?: string) => {
+    setAdminFeedback(null);
     try {
       const payload: any = {};
       if (status !== undefined) payload.status = status;
@@ -794,11 +949,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       });
       await loadAdminData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao atualizar loja.');
+      setAdminFeedback({ type: 'error', message: err?.message || 'Falha ao atualizar loja.' });
     }
   };
 
   const handleUpdateProvider = async (providerId: string, is_approved: number, is_featured: number) => {
+    setAdminFeedback(null);
     try {
       await apiRequest(`/api/admin/providers/${providerId}`, {
         method: 'PATCH',
@@ -806,7 +962,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       });
       await loadAdminData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao atualizar prestador.');
+      setAdminFeedback({ type: 'error', message: err?.message || 'Falha ao atualizar prestador.' });
     }
   };
 
@@ -814,6 +970,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     e.preventDefault();
     setIsSavingSettings(true);
     setSettingsSaveSuccess(false);
+    setAdminFeedback(null);
     try {
       await apiRequest('/api/admin/settings', {
         method: 'POST',
@@ -825,18 +982,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       setTimeout(() => setSettingsSaveSuccess(false), 3000);
       await loadAdminData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao salvar configurações.');
+      setAdminFeedback({ type: 'error', message: err?.message || 'Falha ao salvar configurações.' });
     } finally {
       setIsSavingSettings(false);
     }
   };
 
-
-
-
-
   const handleCreateBanner = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAdminFeedback(null);
     try {
       await apiRequest('/api/admin/banners', {
         method: 'POST',
@@ -851,19 +1005,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       setBannerTitle('');
       setBannerSubtitle('');
       setBannerImage('');
+      setAdminFeedback({ type: 'success', message: 'Banner promocional criado com sucesso!' });
+      setTimeout(() => setAdminFeedback(null), 3500);
       await loadAdminData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao criar banner.');
+      setAdminFeedback({ type: 'error', message: err?.message || 'Falha ao criar banner.' });
     }
   };
 
   const handleDeleteBanner = async (bannerId: string) => {
     if (!confirm('Deseja excluir este banner promocional?')) return;
+    setAdminFeedback(null);
     try {
       await apiRequest(`/api/admin/banners/${bannerId}`, { method: 'DELETE' });
       await loadAdminData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao excluir banner.');
+      setAdminFeedback({ type: 'error', message: err?.message || 'Falha ao excluir banner.' });
     }
   };
 
@@ -968,7 +1125,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   autoFocus
                   value={adminEmail}
                   onChange={e => setAdminEmail(e.target.value)}
-                  placeholder="admin@shopcarajas.com.br"
+                  placeholder="admin@shopdacidade.com.br"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
                 />
               </div>
@@ -1164,6 +1321,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         </button>
 
         <button
+          onClick={() => setActiveTab('plans')}
+          className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'plans' ? 'border-amber-500 text-slate-950 font-black' : 'border-transparent hover:text-slate-900'
+          }`}
+        >
+          <Crown className="w-4 h-4 text-amber-500" />
+          Planos & Assinaturas
+        </button>
+
+        <button
           onClick={() => setActiveTab('stores')}
           className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
             activeTab === 'stores' ? 'border-amber-500 text-slate-950 font-black' : 'border-transparent hover:text-slate-900'
@@ -1214,6 +1381,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         </button>
       </div>
 
+      {adminFeedback && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 ${
+            adminFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {adminFeedback.type === 'success' ? (
+              <CheckCircle className="w-4 h-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            )}
+            <span>{adminFeedback.message}</span>
+          </div>
+          <button type="button" onClick={() => setAdminFeedback(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* TAB: KPIS */}
       {activeTab === 'kpis' && (
         <div className="space-y-6 animate-in fade-in duration-200">
@@ -1233,6 +1422,67 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             <div className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs">
               <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Usuários Cadastrados</span>
               <span className="text-2xl font-black text-slate-900 mt-1 block">{metrics?.totalUsers || 0}</span>
+            </div>
+          </div>
+
+          {/* Production Launch Readiness Checklist & Demo Data Cleanup */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                  Checklist de Produção (Pré-Lançamento)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Verifique os itens abaixo antes de divulgar a plataforma e receber pagamentos reais em Canaã dos Carajás.
+                </p>
+              </div>
+              {launchSummary && (launchSummary.demoStores > 0 || launchSummary.demoProviders > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetDemoMessage('');
+                    setResetDemoError('');
+                    setResetConfirmPhrase('');
+                    setIsResetModalOpen(true);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Limpar Dados Fictícios (Demo)
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {launchChecks.map(chk => (
+                <div
+                  key={chk.id}
+                  className={`p-3.5 rounded-2xl border flex items-start gap-3 ${
+                    chk.ok
+                      ? 'bg-emerald-50/50 border-emerald-200/80'
+                      : chk.critical
+                      ? 'bg-rose-50/60 border-rose-200'
+                      : 'bg-amber-50/60 border-amber-200'
+                  }`}
+                >
+                  <div className={`mt-0.5 shrink-0 ${chk.ok ? 'text-emerald-600' : chk.critical ? 'text-rose-600' : 'text-amber-600'}`}>
+                    {chk.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-slate-900">{chk.label}</div>
+                    <div className="text-[11px] text-slate-600">{chk.detail}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-start gap-2.5">
+              <Server className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+              <div>
+                <strong className="text-slate-800 block">Dica para Cloudflare Pages / Workers:</strong>
+                No painel da Cloudflare (<em>Settings → Environment Variables / Secrets</em>), defina a variável <code className="px-1 py-0.5 bg-white border border-slate-200 rounded font-mono text-[10px]">SECRETS_ENCRYPTION_KEY</code> (32+ caracteres aleatórios) para criptografia AES-256-GCM consistente no D1.
+              </div>
             </div>
           </div>
         </div>
@@ -1300,50 +1550,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      setSiteLogoError(null);
                       setIsUploadingSiteLogo(true);
                       try {
-                        const dataUrl = await new Promise<string>((resolve, reject) => {
-                          const reader = new FileReader();
-                          reader.onerror = reject;
-                          reader.onload = ev => {
-                            const raw = ev.target?.result as string;
-                            if (file.type === 'image/svg+xml') {
-                              resolve(raw);
-                              return;
-                            }
-                            const img = new window.Image();
-                            img.onerror = reject;
-                            img.onload = () => {
-                              const maxW = 640;
-                              const maxH = 240;
-                              let w = img.width;
-                              let h = img.height;
-                              if (w > maxW || h > maxH) {
-                                const ratio = Math.min(maxW / w, maxH / h);
-                                w = Math.round(w * ratio);
-                                h = Math.round(h * ratio);
-                              }
-                              const canvas = document.createElement('canvas');
-                              canvas.width = w;
-                              canvas.height = h;
-                              const ctx = canvas.getContext('2d');
-                              if (!ctx) {
-                                resolve(raw);
-                                return;
-                              }
-                              ctx.drawImage(img, 0, 0, w, h);
-                              // Preserve transparent background for PNG/WebP logos
-                              const mime = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
-                              resolve(canvas.toDataURL(mime, 0.92));
-                            };
-                            img.src = raw;
-                          };
-                          reader.readAsDataURL(file);
+                        const uploadedUrl = await uploadImageToServer(file, {
+                          folder: 'branding',
+                          maxWidth: 640,
+                          maxHeight: 240,
+                          quality: 0.92,
+                          preserveTransparency: true
                         });
-                        setSettings(prev => ({ ...prev, site_logo_url: dataUrl }));
-                        updateSettingsState({ site_logo_url: dataUrl });
-                      } catch {
-                        alert('Não foi possível processar a imagem selecionada.');
+                        setSettings(prev => ({ ...prev, site_logo_url: uploadedUrl }));
+                        updateSettingsState({ site_logo_url: uploadedUrl });
+                      } catch (err: any) {
+                        setSiteLogoError(err?.message || 'Não foi possível processar a imagem selecionada.');
                       } finally {
                         setIsUploadingSiteLogo(false);
                         e.target.value = '';
@@ -1357,12 +1577,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                     className="px-4 py-2 rounded-xl bg-[#0047F7] hover:bg-[#0038c7] text-white font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs disabled:opacity-60"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {isUploadingSiteLogo ? 'Processando...' : 'Enviar Nova Logo (PNG/SVG/JPG)'}
+                    {isUploadingSiteLogo ? 'Enviando...' : 'Enviar Nova Logo (PNG/SVG/JPG)'}
                   </button>
                   <span className="text-[11px] text-slate-400">
                     Recomendado: PNG com fundo transparente (ex: 400x120px).
                   </span>
                 </div>
+                {siteLogoError && (
+                  <p className="text-xs text-rose-600 font-medium">{siteLogoError}</p>
+                )}
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Ou informe a URL / Caminho da Logo</label>
@@ -2064,12 +2287,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Client Secret (Vainabag)</label>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Client Secret (Vainabag)
+                  {settings['vainabag_client_secret_configured'] === '1' && (
+                    <span className="ml-2 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                      Salvo ({settings['vainabag_client_secret_masked']})
+                    </span>
+                  )}
+                </label>
                 <input
                   type="password"
                   value={settings['vainabag_client_secret'] || ''}
                   onChange={e => setSettings({ ...settings, vainabag_client_secret: e.target.value })}
-                  placeholder="eas_... ou eps_..."
+                  placeholder={
+                    settings['vainabag_client_secret_configured'] === '1'
+                      ? `Secret criptografado (${settings['vainabag_client_secret_masked']}) — digite só para trocar`
+                      : 'eas_... ou eps_...'
+                  }
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white"
                 />
               </div>
@@ -2098,6 +2332,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   <option value="sandbox">Ambiente Sandbox / Testes (Não chama entregador real)</option>
                   <option value="production">Produção Real (Corridas reais)</option>
                 </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Token Secreto do Webhook (Vainabag)
+                  {settings['vainabag_webhook_token_configured'] === '1' && (
+                    <span className="ml-2 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                      Salvo ({settings['vainabag_webhook_token_masked']})
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={settings['vainabag_webhook_token'] || ''}
+                  onChange={e => setSettings({ ...settings, vainabag_webhook_token: e.target.value })}
+                  placeholder={
+                    settings['vainabag_webhook_token_configured'] === '1'
+                      ? `Token salvo (${settings['vainabag_webhook_token_masked']}) — digite só para trocar`
+                      : 'Defina um segredo para validar callbacks da Vainabag'
+                  }
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white font-mono"
+                />
+                <span className="text-[10px] text-slate-400">Obrigatório para aceitar atualizações automáticas de status no webhook.</span>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <span className="font-bold text-slate-700 block">URL do Webhook Vainabag</span>
+                <p className="font-mono text-[10px] text-slate-600 break-all select-all">
+                  {typeof window !== 'undefined' ? `${window.location.origin}/api/deliveries/vainabag/webhook` : '/api/deliveries/vainabag/webhook'}
+                </p>
               </div>
             </div>
 
@@ -2160,14 +2426,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 </p>
               </div>
 
-              <div className="shrink-0 p-3 bg-emerald-50 rounded-2xl border border-emerald-200 text-slate-900 text-center font-bold text-[11px] min-w-[150px]">
+              <div className="shrink-0 p-3 bg-emerald-50 rounded-2xl border border-emerald-200 text-slate-900 text-center font-bold text-[11px] min-w-[175px]">
                 <CreditCard className="w-5 h-5 mx-auto mb-1 text-emerald-600" />
                 <span className="block font-black text-emerald-900">
-                  {asaasApiKey ? 'Asaas Ativo' : 'Aguardando Configuração'}
+                  {asaasConfigured ? 'Asaas Conectado' : 'Aguardando Configuração'}
                 </span>
-                <span className="text-[10px] text-slate-500">
-                  {asaasApiKey ? (asaasEnvironment === 'production' ? 'Produção Real' : 'Ambiente Sandbox') : 'Insira a chave da API'}
+                <span className="text-[10px] text-slate-500 block">
+                  {asaasConfigured
+                    ? `${asaasEnvironment === 'production' ? 'Produção Real' : 'Ambiente Sandbox'} • ${asaasApiKeyMasked}`
+                    : 'Insira a chave da API'}
                 </span>
+                {asaasConfigured && (
+                  <span className="mt-1 inline-block text-[9px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                    {asaasUsingEnvKey ? 'Protegida via ENV' : 'Criptografada AES-256'}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -2193,21 +2466,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
             {/* Credentials Form */}
             <div className="pt-4 border-t border-slate-200 space-y-4">
-              <h4 className="font-black text-slate-900 text-sm flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-emerald-600" />
-                Credenciais da API do Asaas
-              </h4>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h4 className="font-black text-slate-900 text-sm flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-emerald-600" />
+                  Credenciais da API do Asaas (Armazenamento Criptografado no Servidor)
+                </h4>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
+                <strong className="text-slate-900">Segurança das chaves:</strong> a sua Chave de API é criptografada em <strong>AES-256-GCM</strong> no servidor e <strong>nunca</strong> é enviada de volta para o navegador nem exposta a lojistas/clientes. Se já estiver salva, deixe em branco quando quiser alterar apenas a comissão ou ambiente.
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
                     Chave de API (Access Token) *
+                    {asaasConfigured && (
+                      <span className="ml-2 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                        Salva ({asaasApiKeyMasked})
+                      </span>
+                    )}
                   </label>
                   <input
                     type="password"
                     value={asaasApiKey}
                     onChange={e => setAsaasApiKey(e.target.value)}
-                    placeholder="$aact_YTU5YTE0M2M6N2I4MT..."
+                    placeholder={asaasConfigured ? `Chave salva (${asaasApiKeyMasked}) — digite só para substituir` : '$aact_YTU5YTE0M2M6N2I4MT...'}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs text-slate-900 focus:bg-white focus:border-emerald-500"
                   />
                   <span className="text-[11px] text-slate-400 mt-1 block">
@@ -2234,13 +2518,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    Token Secreto do Webhook (Opcional)
+                    Token Secreto do Webhook (Recomendado)
+                    {asaasHasWebhookToken && (
+                      <span className="ml-2 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                        Salvo ({asaasWebhookTokenMasked})
+                      </span>
+                    )}
                   </label>
                   <input
-                    type="text"
+                    type="password"
                     value={asaasWebhookToken}
                     onChange={e => setAsaasWebhookToken(e.target.value)}
-                    placeholder="ex: secret_token_asaas_shop"
+                    placeholder={asaasHasWebhookToken ? `Token salvo (${asaasWebhookTokenMasked}) — digite só para trocar` : 'ex: secret_token_asaas_shop'}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs text-slate-900 focus:bg-white focus:border-emerald-500"
                   />
                   <span className="text-[11px] text-slate-400 mt-1 block">
@@ -2460,12 +2749,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                             onClick={() => {
                               if (navigator.clipboard) {
                                 navigator.clipboard.writeText(simulatedCommissionResult.pixCode);
-                                alert('Código Pix Copia e Cola copiado com sucesso!');
+                                setCopiedPixSim(true);
+                                setTimeout(() => setCopiedPixSim(false), 2500);
                               }
                             }}
                             className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] rounded-lg cursor-pointer shrink-0"
                           >
-                            Copiar
+                            {copiedPixSim ? 'Copiado!' : 'Copiar'}
                           </button>
                         </div>
                         <span className="text-[10px] text-emerald-600 font-medium block">
@@ -2476,6 +2766,162 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   </div>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SUBSCRIPTION PLANS MANAGEMENT */}
+      {activeTab === 'plans' && (
+        <div className="space-y-6 animate-in fade-in duration-200 text-xs">
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+            <div>
+              <h3 className="font-black text-sm text-slate-900">Planos de Assinatura (Lojistas & Prestadores)</h3>
+              <p className="text-slate-500 mt-0.5">
+                Edite os valores mensais, limites de produtos ativos e descontos automáticos de comissão. Os parceiros podem fazer upgrade via PIX direto em seus painéis.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {adminPlans.map((plan, idx) => (
+                <div key={plan.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-bold uppercase">
+                      {plan.target_audience === 'lojista' ? 'Lojista' : 'Prestador'}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400">{plan.id}</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="col-span-2">
+                      <label className="block font-bold text-slate-700 mb-1">Nome do Plano</label>
+                      <input
+                        type="text"
+                        value={plan.name}
+                        onChange={e => {
+                          const next = [...adminPlans];
+                          next[idx] = { ...plan, name: e.target.value };
+                          setAdminPlans(next);
+                        }}
+                        className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Mensalidade (R$)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={plan.price}
+                        onChange={e => {
+                          const next = [...adminPlans];
+                          next[idx] = { ...plan, price: e.target.value };
+                          setAdminPlans(next);
+                        }}
+                        className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Limite de Produtos</label>
+                      <input
+                        type="number"
+                        value={plan.product_limit}
+                        onChange={e => {
+                          const next = [...adminPlans];
+                          next[idx] = { ...plan, product_limit: e.target.value };
+                          setAdminPlans(next);
+                        }}
+                        className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Desconto na Comissão (%)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={plan.commission_discount_percent}
+                        onChange={e => {
+                          const next = [...adminPlans];
+                          next[idx] = { ...plan, commission_discount_percent: e.target.value };
+                          setAdminPlans(next);
+                        }}
+                        className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-slate-900"
+                      />
+                    </div>
+                    <div className="flex items-end">
+                      <button
+                        type="button"
+                        disabled={savingPlanId === plan.id}
+                        onClick={() => handleSavePlan(plan)}
+                        className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black cursor-pointer disabled:opacity-50"
+                      >
+                        {savingPlanId === plan.id ? 'Salvando...' : 'Salvar Plano'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-900">Histórico de Assinaturas de Parceiros</h3>
+              <span className="text-slate-500">{adminSubscriptions.length} registros</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead className="bg-slate-50 border-b border-slate-100 font-bold text-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">Parceiro</th>
+                    <th className="px-4 py-3">Plano</th>
+                    <th className="px-4 py-3">Valor</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Validade</th>
+                    <th className="px-4 py-3 text-right">Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {adminSubscriptions.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                        Nenhuma assinatura gerada até o momento.
+                      </td>
+                    </tr>
+                  ) : (
+                    adminSubscriptions.map(sub => (
+                      <tr key={sub.id} className="hover:bg-slate-50/60">
+                        <td className="px-4 py-3">
+                          <span className="font-bold text-slate-900 block">{sub.user_name}</span>
+                          <span className="text-[10px] text-slate-400">{sub.user_email}</span>
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-800">{sub.plan_name}</td>
+                        <td className="px-4 py-3 font-bold text-emerald-700">{formatBRL(Number(sub.plan_price || 0))}</td>
+                        <td className="px-4 py-3">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            sub.status === 'active' ? 'bg-emerald-100 text-emerald-800' :
+                            sub.status === 'pending' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'
+                          }`}>
+                            {sub.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-slate-500">{formatDateBR(sub.expires_at)}</td>
+                        <td className="px-4 py-3 text-right">
+                          {sub.status === 'pending' && (
+                            <button
+                              type="button"
+                              disabled={activatingSubId === sub.id}
+                              onClick={() => handleActivateSub(sub.id)}
+                              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                            >
+                              {activatingSubId === sub.id ? 'Ativando...' : 'Ativar PIX'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -2576,6 +3022,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             <span className="text-xs text-slate-500">{usersList.length} cadastros</span>
           </div>
 
+          {usersTabError && (
+            <div className="mx-4 mt-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
+              {usersTabError}
+            </div>
+          )}
+
+          {generatedResetInfo && (
+            <div className="mx-4 mt-4 p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div>
+                <p className="font-bold text-amber-950">
+                  Código de recuperação gerado para {generatedResetInfo.userName} ({generatedResetInfo.email})
+                </p>
+                <p className="text-amber-800 mt-0.5">
+                  Envie este código via WhatsApp para o usuário usar em <strong>"Esqueci minha senha &rarr; Já tenho um código"</strong>. Válido por {generatedResetInfo.expiresMinutes} minutos.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 font-mono text-base font-black tracking-widest text-slate-900">
+                  {generatedResetInfo.code}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(generatedResetInfo.code);
+                    setCopiedResetCode(true);
+                    setTimeout(() => setCopiedResetCode(false), 2000);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedResetCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedResetCode ? 'Copiado' : 'Copiar'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedResetInfo(null)}
+                  className="p-1.5 text-amber-700 hover:text-amber-950 cursor-pointer"
+                  aria-label="Fechar código"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 border-b border-slate-100 font-bold text-slate-800">
@@ -2585,7 +3075,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   <th className="px-4 py-3">Telefone</th>
                   <th className="px-4 py-3">Perfil / Role</th>
                   <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Ação</th>
+                  <th className="px-4 py-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -2607,12 +3097,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => handleUpdateUser(u.id, u.role, u.is_active ? 0 : 1)}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 font-semibold text-[11px] cursor-pointer hover:bg-slate-100"
-                      >
-                        {u.is_active ? 'Bloquear' : 'Desbloquear'}
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          disabled={generatingResetForUserId === u.id}
+                          onClick={() => handleGenerateUserResetCode(u)}
+                          className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 font-semibold text-[11px] cursor-pointer hover:bg-amber-100 inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          {generatingResetForUserId === u.id ? 'Gerando...' : 'Código Senha'}
+                        </button>
+                        <button
+                          onClick={() => handleUpdateUser(u.id, u.role, u.is_active ? 0 : 1)}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 font-semibold text-[11px] cursor-pointer hover:bg-slate-100"
+                        >
+                          {u.is_active ? 'Bloquear' : 'Desbloquear'}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -2998,6 +3499,80 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black shadow-md transition disabled:opacity-50 cursor-pointer"
                 >
                   {isDisabling2FA ? 'Desativando...' : 'Confirmar Desativação'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: LIMPAR DADOS FICTÍCIOS DE DEMONSTRAÇÃO */}
+      {isResetModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-3xl bg-white border border-slate-200 shadow-2xl p-6 text-slate-900 space-y-4 relative">
+            <button
+              onClick={() => setIsResetModalOpen(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-3">
+              <div className="p-3 rounded-2xl bg-rose-50 text-rose-600">
+                <Trash2 className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900">Limpar Dados de Demonstração</h3>
+                <p className="text-xs text-slate-500">Ação irreversível antes da estreia em produção</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Isso removerá apenas as <strong>lojas, produtos, prestadores e contas fictícias de exemplo</strong>. Suas configurações, paleta, logotipo, categorias, planos e parceiros reais cadastrados serão preservados.
+            </p>
+
+            {resetDemoError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{resetDemoError}</span>
+              </div>
+            )}
+
+            {resetDemoMessage && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                {resetDemoMessage}
+              </div>
+            )}
+
+            <form onSubmit={handleResetDemoData} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Digite exatamente <span className="font-mono text-rose-600">LIMPAR DADOS DEMO</span> para confirmar:
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={resetConfirmPhrase}
+                  onChange={e => setResetConfirmPhrase(e.target.value)}
+                  placeholder="LIMPAR DADOS DEMO"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-slate-900"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsResetModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isResettingDemo || resetConfirmPhrase.trim() !== 'LIMPAR DADOS DEMO'}
+                  className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black cursor-pointer disabled:opacity-50"
+                >
+                  {isResettingDemo ? 'Limpando...' : 'Limpar Demo Agora'}
                 </button>
               </div>
             </form>

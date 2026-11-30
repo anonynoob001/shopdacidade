@@ -29,7 +29,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               />
             </div>
             <p className="text-xs opacity-90 leading-relaxed max-w-sm">
-              {settings.site_tagline || 'O shopping virtual da sua cidade'}. Desenvolvido para conectar moradores, comércios locais, prestadores de serviços e entregadores autônomos de {settings.city_name || 'Canaã dos Carajás'} — {settings.city_state || 'PA'}.
+              {settings.site_tagline || 'O shopping virtual da sua cidade'}. Desenvolvido para conectar moradores, comércios locais, prestadores de serviços e entregas integradas em {settings.city_name || 'Canaã dos Carajás'} — {settings.city_state || 'PA'}.
             </p>
             <div className="flex items-center gap-2 text-xs">
               <MapPin style={{ color: 'var(--theme-primary)' }} className="w-4 h-4 shrink-0" />
@@ -114,8 +114,8 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('courier')} className="hover:text-[var(--theme-accent)] transition cursor-pointer">
-                  Painel de Entregadores
+                <button onClick={() => onNavigate('fees')} className="hover:text-[var(--theme-accent)] transition cursor-pointer">
+                  Regras de Taxas & Split
                 </button>
               </li>
             </ul>
@@ -124,9 +124,23 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
 
         {/* Legal & LGPD Compliance Note */}
         <div className="mt-12 pt-6 border-t border-white/10 flex flex-col md:flex-row items-center justify-between gap-4 text-xs opacity-85">
-          <div className="flex items-center gap-2">
-            <ShieldCheck style={{ color: 'var(--theme-primary)' }} className="w-4 h-4" />
-            <span>Plataforma em conformidade com a LGPD (Lei Geral de Proteção de Dados - Brasil).</span>
+          <div className="flex flex-wrap items-center justify-center md:justify-start gap-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheck style={{ color: 'var(--theme-primary)' }} className="w-4 h-4 shrink-0" />
+              <span>Conformidade LGPD (Lei 13.709/2018).</span>
+            </div>
+            <span className="opacity-40">•</span>
+            <button onClick={() => onNavigate('terms')} className="underline hover:text-[var(--theme-accent)] cursor-pointer">
+              Termos de Uso
+            </button>
+            <span className="opacity-40">•</span>
+            <button onClick={() => onNavigate('privacy')} className="underline hover:text-[var(--theme-accent)] cursor-pointer">
+              Política de Privacidade
+            </button>
+            <span className="opacity-40">•</span>
+            <button onClick={() => onNavigate('fees')} className="underline hover:text-[var(--theme-accent)] cursor-pointer">
+              Taxas & Entregas
+            </button>
           </div>
           <div>
             © {new Date().getFullYear()} {settings.platform_name || 'Shop da Cidade'} — {settings.city_name || 'Canaã dos Carajás'}, {settings.city_state || 'PA'}. Todos os direitos reservados.

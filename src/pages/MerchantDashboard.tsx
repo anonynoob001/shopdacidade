@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Crown,
   DollarSign,
   Download,
   Edit2,
@@ -46,10 +47,11 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { apiRequest, CANAA_NEIGHBORHOODS, formatBRL, formatDateBR, STORE_CATEGORIES } from '../services/api';
+import { apiRequest, CANAA_NEIGHBORHOODS, formatBRL, formatDateBR, STORE_CATEGORIES, uploadImageToServer } from '../services/api';
 import { playNewOrderChime } from '../utils/audioAlert';
 import { DAY_NAMES, DEFAULT_WEEKLY_SCHEDULE, parseStoreSchedule, WeeklySchedule } from '../utils/storeSchedule';
 import { Product, Store, SubOrder } from '../worker/types';
+import { SubscriptionPlansPanel } from '../components/SubscriptionPlansPanel';
 
 interface MerchantDashboardProps {
   onNavigate: (view: string, param?: string) => void;
@@ -121,7 +123,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<SubOrder[]>([]);
   const [analytics, setAnalytics] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'orders' | 'products' | 'store-url' | 'analytics' | 'settings' | 'security'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'products' | 'store-url' | 'analytics' | 'settings' | 'plans' | 'security'>('orders');
   const [isLoading, setIsLoading] = useState(true);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -168,6 +170,9 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   const [prodDesc, setProdDesc] = useState('');
   const [prodImage, setProdImage] = useState('');
   const [isSavingProd, setIsSavingProd] = useState(false);
+  const [productModalError, setProductModalError] = useState<string | null>(null);
+  const [productCategories, setProductCategories] = useState<Array<{ id: string; name: string }>>([]);
+  const [dashboardNotice, setDashboardNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Store settings & personalization form
   const [settingsForm, setSettingsForm] = useState({
@@ -187,16 +192,22 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
     is_open: true,
     custom_announcement: '',
     logo_url: '',
-    banner_url: ''
+    banner_url: '',
+    asaas_wallet_id: '',
+    theme_color_primary: '#0047F7',
+    theme_color_secondary: '#071536'
   });
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [saveSuccessNotice, setSaveSuccessNotice] = useState(false);
 
-  // Logo & Banner editing state
+  // Logo, Banner & Product image upload state
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const bannerInputRef = useRef<HTMLInputElement | null>(null);
+  const prodImageInputRef = useRef<HTMLInputElement | null>(null);
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
   const [isUploadingBanner, setIsUploadingBanner] = useState(false);
+  const [isUploadingProdImage, setIsUploadingProdImage] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [logoMode, setLogoMode] = useState<'upload' | 'presets' | 'url'>('upload');
   const [bannerMode, setBannerMode] = useState<'upload' | 'presets' | 'url'>('upload');
 
@@ -224,7 +235,10 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
           is_open: !!storeRes.store.is_open,
           custom_announcement: storeRes.store.custom_announcement || '',
           logo_url: storeRes.store.logo_url || '',
-          banner_url: storeRes.store.banner_url || ''
+          banner_url: storeRes.store.banner_url || '',
+          asaas_wallet_id: storeRes.store.asaas_wallet_id || '',
+          theme_color_primary: storeRes.store.theme_color_primary || '#0047F7',
+          theme_color_secondary: storeRes.store.theme_color_secondary || '#071536'
         });
 
         if (storeRes.store.opening_hours_json) {
@@ -239,11 +253,16 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
           } catch {}
         }
 
-        const [prodsRes, ordersRes, analRes] = await Promise.all([
+        const [prodsRes, ordersRes, analRes, initialRes] = await Promise.all([
           apiRequest<{ products: Product[] }>('/api/merchant/products'),
           apiRequest<{ orders: SubOrder[] }>('/api/merchant/orders'),
-          apiRequest<{ analytics: any }>('/api/merchant/analytics')
+          apiRequest<{ analytics: any }>('/api/merchant/analytics'),
+          apiRequest<{ productCategories?: Array<{ id: string; name: string }> }>('/api/public/initial-data').catch(() => ({ productCategories: [] }))
         ]);
+
+        if (initialRes.productCategories && initialRes.productCategories.length > 0) {
+          setProductCategories(initialRes.productCategories);
+        }
 
         setProducts(prodsRes.products || []);
         const loadedOrders = ordersRes.orders || [];
@@ -291,6 +310,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   }, [store?.id, soundEnabled]);
 
   const handleUpdateOrderStatus = async (subOrderId: string, status: string) => {
+    setDashboardNotice(null);
     try {
       await apiRequest(`/api/merchant/orders/${subOrderId}/status`, {
         method: 'PATCH',
@@ -298,7 +318,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
       });
       await loadMerchantData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao atualizar status.');
+      setDashboardNotice({ type: 'error', message: err?.message || 'Falha ao atualizar status do pedido.' });
     }
   };
 
@@ -379,23 +399,26 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   };
 
   const handleCallVainabag = async (orderId: string) => {
+    setDashboardNotice(null);
     try {
       const res = await apiRequest<{ success: boolean; message: string; dispatch?: any }>('/api/deliveries/vainabag/dispatch', {
         method: 'POST',
         body: JSON.stringify({ sub_order_id: orderId })
       });
-      alert(res.message || 'Entrega solicitada à Vainabag com sucesso!');
+      setDashboardNotice({ type: 'success', message: res.message || 'Entrega solicitada à Vainabag com sucesso!' });
+      setTimeout(() => setDashboardNotice(null), 4500);
       await loadMerchantData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao solicitar entregador Vainabag.');
+      setDashboardNotice({ type: 'error', message: err?.message || 'Falha ao solicitar entregador Vainabag.' });
     }
   };
 
   const handleOpenProdModal = (prod?: Product) => {
+    setProductModalError(null);
     if (prod) {
       setEditingProd(prod);
       setProdName(prod.name);
-      setProdCategory(prod.category_id);
+      setProdCategory(prod.category_id || productCategories[0]?.id || 'cat_construcao');
       setProdPrice(prod.price.toString());
       setProdPromoPrice(prod.promotional_price ? prod.promotional_price.toString() : '');
       setProdStock(prod.stock_quantity.toString());
@@ -405,7 +428,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
     } else {
       setEditingProd(null);
       setProdName('');
-      setProdCategory('cat_construcao');
+      setProdCategory(productCategories[0]?.id || 'cat_construcao');
       setProdPrice('');
       setProdPromoPrice('');
       setProdStock('15');
@@ -419,6 +442,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSavingProd(true);
+    setProductModalError(null);
     try {
       const payload = {
         name: prodName,
@@ -444,9 +468,11 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
       }
 
       setIsProdModalOpen(false);
+      setDashboardNotice({ type: 'success', message: editingProd ? 'Produto atualizado com sucesso!' : 'Produto cadastrado com sucesso!' });
+      setTimeout(() => setDashboardNotice(null), 3500);
       await loadMerchantData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao salvar produto.');
+      setProductModalError(err?.message || 'Falha ao salvar produto.');
     } finally {
       setIsSavingProd(false);
     }
@@ -454,11 +480,14 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
 
   const handleDeleteProduct = async (prodId: string) => {
     if (!confirm('Deseja realmente desativar este produto do seu catálogo?')) return;
+    setDashboardNotice(null);
     try {
       await apiRequest(`/api/merchant/products/${prodId}`, { method: 'DELETE' });
+      setDashboardNotice({ type: 'success', message: 'Produto desativado do catálogo.' });
+      setTimeout(() => setDashboardNotice(null), 3500);
       await loadMerchantData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao excluir produto.');
+      setDashboardNotice({ type: 'error', message: err?.message || 'Falha ao excluir produto.' });
     }
   };
 
@@ -466,6 +495,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
     e.preventDefault();
     setIsSavingSettings(true);
     setSaveSuccessNotice(false);
+    setDashboardNotice(null);
     try {
       const res = await apiRequest<{ store: Store }>('/api/merchant/store', {
         method: 'PUT',
@@ -485,7 +515,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
       setTimeout(() => setSaveSuccessNotice(false), 3000);
       await loadMerchantData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao atualizar dados da loja.');
+      setDashboardNotice({ type: 'error', message: err?.message || 'Falha ao atualizar dados da loja.' });
     } finally {
       setIsSavingSettings(false);
     }
@@ -768,6 +798,16 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
         </button>
 
         <button
+          onClick={() => setActiveTab('plans')}
+          className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'plans' ? 'border-amber-500 text-slate-950 font-black' : 'border-transparent hover:text-slate-900'
+          }`}
+        >
+          <Crown className="w-4 h-4 text-amber-500" />
+          Plano & Assinatura
+        </button>
+
+        <button
           onClick={() => setActiveTab('security')}
           className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
             activeTab === 'security' ? 'border-amber-500 text-slate-950 font-black' : 'border-transparent hover:text-slate-900'
@@ -780,6 +820,28 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
           )}
         </button>
       </div>
+
+      {dashboardNotice && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 ${
+            dashboardNotice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {dashboardNotice.type === 'success' ? (
+              <CheckCircle className="w-4 h-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            )}
+            <span>{dashboardNotice.message}</span>
+          </div>
+          <button type="button" onClick={() => setDashboardNotice(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* TAB: STORE URL & DIVULGAÇÃO (Dedicated link for each merchant) */}
       {activeTab === 'store-url' && (
@@ -1123,12 +1185,19 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
               onChange={async (e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
+                setUploadError(null);
                 setIsUploadingLogo(true);
                 try {
-                  const resized = await compressAndResizeImage(file, 400, 400, 0.88);
-                  setSettingsForm(prev => ({ ...prev, logo_url: resized }));
+                  const uploadedUrl = await uploadImageToServer(file, {
+                    folder: 'stores',
+                    maxWidth: 400,
+                    maxHeight: 400,
+                    quality: 0.88,
+                    preserveTransparency: true
+                  });
+                  setSettingsForm(prev => ({ ...prev, logo_url: uploadedUrl }));
                 } catch (err: any) {
-                  alert('Falha ao processar foto de perfil: ' + (err?.message || 'Erro'));
+                  setUploadError('Falha ao enviar foto de perfil: ' + (err?.message || 'Erro'));
                 } finally {
                   setIsUploadingLogo(false);
                   if (e.target) e.target.value = '';
@@ -1144,18 +1213,30 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
               onChange={async (e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
+                setUploadError(null);
                 setIsUploadingBanner(true);
                 try {
-                  const resized = await compressAndResizeImage(file, 1200, 480, 0.85);
-                  setSettingsForm(prev => ({ ...prev, banner_url: resized }));
+                  const uploadedUrl = await uploadImageToServer(file, {
+                    folder: 'stores',
+                    maxWidth: 1200,
+                    maxHeight: 480,
+                    quality: 0.85
+                  });
+                  setSettingsForm(prev => ({ ...prev, banner_url: uploadedUrl }));
                 } catch (err: any) {
-                  alert('Falha ao processar imagem de capa: ' + (err?.message || 'Erro'));
+                  setUploadError('Falha ao enviar imagem de capa: ' + (err?.message || 'Erro'));
                 } finally {
                   setIsUploadingBanner(false);
                   if (e.target) e.target.value = '';
                 }
               }}
             />
+
+            {uploadError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
+                {uploadError}
+              </div>
+            )}
 
             {/* 1. FOTO DE PERFIL / LOGOTIPO */}
             <div className="border border-slate-100 bg-slate-50/70 rounded-2xl p-4 sm:p-5 space-y-4">
@@ -1475,6 +1556,57 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
             )}
           </div>
 
+          {/* Section: Storefront Theme Colors */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-amber-500" />
+              <div>
+                <h3 className="text-base font-black text-slate-900 tracking-tight">Cores Exclusivas da Vitrine da Loja</h3>
+                <p className="text-xs text-slate-500">
+                  Personalize a cor dos botões e do cabeçalho da sua página própria (<code className="font-mono text-[#0047F7]">/loja/{settingsForm.slug}</code>).
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <label className="block font-bold text-slate-800">Cor Primária (Botões e Destaques)</label>
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="color"
+                    value={settingsForm.theme_color_primary}
+                    onChange={e => setSettingsForm({ ...settingsForm, theme_color_primary: e.target.value })}
+                    className="w-10 h-10 rounded-lg border border-slate-200 cursor-pointer bg-white p-0.5"
+                  />
+                  <input
+                    type="text"
+                    value={settingsForm.theme_color_primary}
+                    onChange={e => setSettingsForm({ ...settingsForm, theme_color_primary: e.target.value })}
+                    className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono uppercase"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <label className="block font-bold text-slate-800">Cor Secundária (Capa e Títulos)</label>
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="color"
+                    value={settingsForm.theme_color_secondary}
+                    onChange={e => setSettingsForm({ ...settingsForm, theme_color_secondary: e.target.value })}
+                    className="w-10 h-10 rounded-lg border border-slate-200 cursor-pointer bg-white p-0.5"
+                  />
+                  <input
+                    type="text"
+                    value={settingsForm.theme_color_secondary}
+                    onChange={e => setSettingsForm({ ...settingsForm, theme_color_secondary: e.target.value })}
+                    className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono uppercase"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Section: General Store Information */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
             <h3 className="text-base font-black text-slate-900 tracking-tight">Informações Cadastrais da Loja</h3>
@@ -1646,6 +1778,40 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
             </div>
           </div>
 
+          {/* Section: Asaas Wallet ID (Automatic Split) */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-2xl bg-emerald-50 text-emerald-600 shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900 tracking-tight">
+                  Recebimento Automático (Wallet ID Asaas)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                  Informe apenas o <strong>Wallet ID</strong> da sua conta Asaas para receber automaticamente sua parte líquida (já descontada a comissão da plataforma) a cada venda paga via PIX ou Cartão.
+                  <strong> Você NÃO precisa e NÃO deve colocar chave de API secreta aqui.</strong>
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Wallet ID Asaas da Loja (Opcional para Split Automático)
+              </label>
+              <input
+                type="text"
+                value={settingsForm.asaas_wallet_id}
+                onChange={e => setSettingsForm({ ...settingsForm, asaas_wallet_id: e.target.value })}
+                placeholder="ex: 4f8a2b1c-9d3e-4a7b-8c1d-2e3f4a5b6c7d"
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs text-slate-900 focus:bg-white focus:border-emerald-500"
+              />
+              <span className="text-[11px] text-slate-400 mt-1 block">
+                Encontrado no seu painel Asaas em <strong>Integrações &gt; Wallet ID</strong>. Enquanto estiver vazio, os pagamentos ficam retidos na conta da plataforma para repasse posterior.
+              </span>
+            </div>
+          </div>
+
           {/* Section: Weekly Operating Schedule (Horário de Funcionamento Automático) */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1792,6 +1958,13 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
             {isSavingSettings ? 'Salvando...' : 'Salvar Personalização e Dados da Loja'}
           </button>
         </form>
+      )}
+
+      {/* TAB: SUBSCRIPTION PLANS */}
+      {activeTab === 'plans' && (
+        <div className="max-w-4xl animate-in fade-in duration-200">
+          <SubscriptionPlansPanel onPlanActivated={loadMerchantData} />
+        </div>
       )}
 
       {/* TAB: SECURITY & 2FA */}
@@ -2115,6 +2288,13 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
               {editingProd ? 'Editar Produto' : 'Cadastrar Novo Produto'}
             </h3>
 
+            {productModalError && (
+              <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{productModalError}</span>
+              </div>
+            )}
+
             <form onSubmit={handleSaveProduct} className="space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Nome do Produto *</label>
@@ -2126,6 +2306,31 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                   placeholder="Ex: Cimento CP-II 50kg ou Fone Bluetooth"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
                 />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Categoria do Produto *</label>
+                <select
+                  required
+                  value={prodCategory}
+                  onChange={e => setProdCategory(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900"
+                >
+                  {(productCategories.length > 0
+                    ? productCategories
+                    : [
+                        { id: 'cat_construcao', name: 'Construção & Casa' },
+                        { id: 'cat_alimentacao', name: 'Alimentação & Mercado' },
+                        { id: 'cat_moda', name: 'Moda & Beleza' },
+                        { id: 'cat_eletronicos', name: 'Eletrônicos & Celulares' },
+                        { id: 'cat_saude', name: 'Farmácia & Saúde' }
+                      ]
+                  ).map(cat => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -2176,15 +2381,64 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">URL da Imagem do Produto</label>
-                <input
-                  type="text"
-                  value={prodImage}
-                  onChange={e => setProdImage(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                />
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block font-bold text-slate-700">Foto ou URL da Imagem do Produto</label>
+                  <input
+                    type="file"
+                    ref={prodImageInputRef}
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setUploadError(null);
+                      setIsUploadingProdImage(true);
+                      try {
+                        const uploadedUrl = await uploadImageToServer(file, {
+                          folder: 'products',
+                          maxWidth: 800,
+                          maxHeight: 800,
+                          quality: 0.85
+                        });
+                        setProdImage(uploadedUrl);
+                      } catch (err: any) {
+                        setUploadError('Falha ao enviar foto do produto: ' + (err?.message || 'Erro'));
+                      } finally {
+                        setIsUploadingProdImage(false);
+                        if (e.target) e.target.value = '';
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isUploadingProdImage}
+                    onClick={() => prodImageInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {isUploadingProdImage ? 'Enviando...' : 'Enviar Foto'}
+                  </button>
+                </div>
+                {uploadError && (
+                  <p className="text-[11px] text-rose-600 font-medium">{uploadError}</p>
+                )}
+                <div className="flex items-center gap-2">
+                  {prodImage && (
+                    <img
+                      src={prodImage}
+                      alt="Prévia do produto"
+                      className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={prodImage}
+                    onChange={e => setProdImage(e.target.value)}
+                    placeholder="https://... ou envie uma foto acima"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                  />
+                </div>
               </div>
 
               <div>

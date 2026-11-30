@@ -15,6 +15,11 @@ APP_URL = "https://shopdacidade.com.br"
 CITY_NAME = "Canaã dos Carajás"
 CITY_STATE = "PA"
 DEFAULT_TIMEZONE = "America/Belem"
-VITE_SUPABASE_URL = "https://nesxtynctajtebktxmdj.supabase.co"
-VITE_SUPABASE_ANON_KEY = "sb_publishable_ESirto0tEwgv_Igh0PrCpw_g2lyMAeE"
+
+# Cloudflare R2 Bucket para upload de imagens (logos, banners, fotos de produtos)
+# Crie o bucket com: npx wrangler r2 bucket create shop-da-cidade-media
+# Depois descomente abaixo antes de publicar:
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "shop-da-cidade-media"
 

@@ -1,12 +1,16 @@
 // Shop Carajás - Service Provider Dashboard
 import {
+  AlertCircle,
   ArrowLeft,
   Calendar,
   CheckCircle2,
   Clock,
+  Crown,
   MessageSquare,
   Phone,
+  Save,
   Send,
+  ShieldCheck,
   User,
   Wrench,
   X
@@ -15,6 +19,7 @@ import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, formatBRL, formatDateBR } from '../services/api';
 import { QuoteRequest, ServiceProvider, ServiceSchedule } from '../worker/types';
+import { SubscriptionPlansPanel } from '../components/SubscriptionPlansPanel';
 
 interface ProviderDashboardProps {
   onNavigate: (view: string, param?: string) => void;
@@ -25,7 +30,7 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
   const [provider, setProvider] = useState<ServiceProvider | null>(null);
   const [quotes, setQuotes] = useState<QuoteRequest[]>([]);
   const [schedules, setSchedules] = useState<ServiceSchedule[]>([]);
-  const [activeTab, setActiveTab] = useState<'quotes' | 'schedules' | 'profile'>('quotes');
+  const [activeTab, setActiveTab] = useState<'quotes' | 'schedules' | 'profile' | 'plans'>('quotes');
   const [isLoading, setIsLoading] = useState(true);
 
   // Proposal modal
@@ -35,6 +40,21 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
   const [materialsIncluded, setMaterialsIncluded] = useState(false);
   const [estimatedDays, setEstimatedDays] = useState('1');
   const [isSubmittingProposal, setIsSubmittingProposal] = useState(false);
+
+  // Provider profile & Asaas Wallet form
+  const [profileForm, setProfileForm] = useState({
+    business_name: '',
+    specialty: '',
+    description: '',
+    phone: '',
+    whatsapp: '',
+    starting_price: '',
+    asaas_wallet_id: ''
+  });
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileSaveMsg, setProfileSaveMsg] = useState('');
+  const [providerFeedback, setProviderFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [proposalError, setProposalError] = useState<string | null>(null);
 
   const loadData = async () => {
     setIsLoading(true);
@@ -46,12 +66,45 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
       ]);
 
       setProvider(authRes.provider || null);
+      if (authRes.provider) {
+        setProfileForm({
+          business_name: authRes.provider.business_name || '',
+          specialty: authRes.provider.specialty || '',
+          description: authRes.provider.description || '',
+          phone: authRes.provider.phone || '',
+          whatsapp: authRes.provider.whatsapp || '',
+          starting_price: authRes.provider.starting_price?.toString() || '0',
+          asaas_wallet_id: authRes.provider.asaas_wallet_id || ''
+        });
+      }
       setQuotes(quotesRes.quotes || []);
       setSchedules(schedRes.schedules || []);
     } catch (err) {
       console.error('Failed to load provider data:', err);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleSaveProviderProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingProfile(true);
+    setProfileSaveMsg('');
+    try {
+      const res = await apiRequest<{ success: boolean; provider: ServiceProvider }>('/api/services/my-provider', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...profileForm,
+          starting_price: parseFloat(profileForm.starting_price) || 0
+        })
+      });
+      if (res.provider) setProvider(res.provider);
+      setProfileSaveMsg('Dados e Wallet ID Asaas salvos com sucesso!');
+      setTimeout(() => setProfileSaveMsg(''), 3500);
+    } catch (err: any) {
+      setProviderFeedback({ type: 'error', message: err?.message || 'Falha ao salvar perfil do prestador.' });
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
@@ -65,12 +118,14 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
     setEstimatedPrice('');
     setMaterialsIncluded(false);
     setEstimatedDays('1');
+    setProposalError(null);
   };
 
   const handleSendProposal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeQuote) return;
     setIsSubmittingProposal(true);
+    setProposalError(null);
     try {
       await apiRequest(`/api/services/quotes/${activeQuote.id}/proposals`, {
         method: 'POST',
@@ -81,17 +136,19 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
           estimated_days: parseInt(estimatedDays) || 1
         })
       });
-      alert('Proposta de orçamento enviada ao cliente com sucesso!');
       setActiveQuote(null);
+      setProviderFeedback({ type: 'success', message: 'Proposta de orçamento enviada ao cliente com sucesso!' });
+      setTimeout(() => setProviderFeedback(null), 4000);
       await loadData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao enviar proposta.');
+      setProposalError(err?.message || 'Falha ao enviar proposta.');
     } finally {
       setIsSubmittingProposal(false);
     }
   };
 
   const handleUpdateScheduleStatus = async (scheduleId: string, status: string) => {
+    setProviderFeedback(null);
     try {
       await apiRequest(`/api/services/schedules/${scheduleId}/status`, {
         method: 'PATCH',
@@ -99,7 +156,7 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
       });
       await loadData();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao atualizar agendamento.');
+      setProviderFeedback({ type: 'error', message: err?.message || 'Falha ao atualizar agendamento.' });
     }
   };
 
@@ -162,7 +219,47 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
           <Calendar className="w-4 h-4" />
           Agendamentos & Visitas ({schedules.length})
         </button>
+        <button
+          onClick={() => setActiveTab('profile')}
+          className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
+            activeTab === 'profile' ? 'border-teal-600 text-teal-700' : 'border-transparent hover:text-slate-900'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4" />
+          Dados & Recebimento Asaas
+        </button>
+        <button
+          onClick={() => setActiveTab('plans')}
+          className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
+            activeTab === 'plans' ? 'border-teal-600 text-teal-700' : 'border-transparent hover:text-slate-900'
+          }`}
+        >
+          <Crown className="w-4 h-4" />
+          Plano & Destaque
+        </button>
       </div>
+
+      {providerFeedback && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 ${
+            providerFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {providerFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            )}
+            <span>{providerFeedback.message}</span>
+          </div>
+          <button type="button" onClick={() => setProviderFeedback(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* TAB: QUOTES */}
       {activeTab === 'quotes' && (
@@ -272,6 +369,132 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
         </div>
       )}
 
+      {/* TAB: PROVIDER PROFILE & ASAAS WALLET */}
+      {activeTab === 'profile' && (
+        <form onSubmit={handleSaveProviderProfile} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5 text-xs shadow-xs max-w-3xl">
+          <div className="border-b border-slate-100 pb-3">
+            <h3 className="font-bold text-sm text-slate-900">Dados do Prestador e Recebimento via Split (Asaas)</h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Mantenha seus dados atualizados e informe sua Wallet ID pública do Asaas para receber repasses automáticos sem precisar compartilhar nenhuma chave secreta.
+            </p>
+          </div>
+
+          {profileSaveMsg && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{profileSaveMsg}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Nome Profissional / Empresa *</label>
+              <input
+                type="text"
+                required
+                value={profileForm.business_name}
+                onChange={e => setProfileForm(p => ({ ...p, business_name: e.target.value }))}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Especialidade *</label>
+              <input
+                type="text"
+                required
+                value={profileForm.specialty}
+                onChange={e => setProfileForm(p => ({ ...p, specialty: e.target.value }))}
+                placeholder="Ex: Eletricista, Climatização, Reforma"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Telefone</label>
+              <input
+                type="text"
+                value={profileForm.phone}
+                onChange={e => setProfileForm(p => ({ ...p, phone: e.target.value }))}
+                placeholder="(94) 99123-4567"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">WhatsApp</label>
+              <input
+                type="text"
+                value={profileForm.whatsapp}
+                onChange={e => setProfileForm(p => ({ ...p, whatsapp: e.target.value }))}
+                placeholder="(94) 99123-4567"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Valor Inicial de Visita / Serviço (R$)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={profileForm.starting_price}
+                onChange={e => setProfileForm(p => ({ ...p, starting_price: e.target.value }))}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Wallet ID Asaas (Repasse Automático)</label>
+              <input
+                type="text"
+                value={profileForm.asaas_wallet_id}
+                onChange={e => setProfileForm(p => ({ ...p, asaas_wallet_id: e.target.value }))}
+                placeholder="Ex: 7b9f2c10-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-slate-900"
+              />
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 text-teal-900 flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-[11px] leading-relaxed">
+              <strong className="block">Segurança: informe apenas a Wallet ID (nunca sua API Key).</strong>
+              <span>A Wallet ID é o identificador público da sua conta/subconta no Asaas e serve apenas para creditar os seus repasses.</span>
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Descrição dos Serviços</label>
+            <textarea
+              rows={3}
+              value={profileForm.description}
+              onChange={e => setProfileForm(p => ({ ...p, description: e.target.value }))}
+              placeholder="Descreva sua experiência, regiões atendidas e garantias..."
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900"
+            />
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={isSavingProfile}
+              className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-4 h-4" />
+              {isSavingProfile ? 'Salvando...' : 'Salvar Perfil e Wallet ID'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* TAB: SUBSCRIPTION PLANS */}
+      {activeTab === 'plans' && (
+        <div className="max-w-4xl">
+          <SubscriptionPlansPanel onPlanActivated={loadData} />
+        </div>
+      )}
+
       {/* PROPOSAL MODAL */}
       {activeQuote && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-200">
@@ -289,6 +512,13 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
             <p className="text-xs text-slate-500 mb-4">
               Serviço: <strong>{activeQuote.service_title}</strong> (Bairro {activeQuote.neighborhood})
             </p>
+
+            {proposalError && (
+              <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{proposalError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleSendProposal} className="space-y-4 text-xs">
               <div>

@@ -1,6 +1,7 @@
 // Shop da Cidade - Vainabag Delivery API Integration Service
 // Spec: OpenAPI 3.0.3 API de Integração de Entregas Vainabag
 import { DatabaseAdapter } from '../db';
+import { decryptSecret, getEnvVar } from './secrets';
 
 export interface VainabagConfig {
   client_id?: string;
@@ -273,10 +274,12 @@ export async function getVainabagService(db: DatabaseAdapter): Promise<VainabagS
     configMap[r.key] = r.value;
   }
 
+  const decryptedSecret = await decryptSecret(configMap['vainabag_client_secret']);
+
   return new VainabagService({
-    client_id: configMap['vainabag_client_id'] || '',
-    client_secret: configMap['vainabag_client_secret'] || '',
-    store_code: configMap['vainabag_store_code'] || '',
-    is_test_mode: configMap['vainabag_env'] !== 'production'
+    client_id: getEnvVar('VAINABAG_CLIENT_ID') || configMap['vainabag_client_id'] || '',
+    client_secret: getEnvVar('VAINABAG_CLIENT_SECRET') || decryptedSecret || '',
+    store_code: getEnvVar('VAINABAG_STORE_CODE') || configMap['vainabag_store_code'] || '',
+    is_test_mode: (getEnvVar('VAINABAG_ENV') || configMap['vainabag_env']) !== 'production'
   });
 }

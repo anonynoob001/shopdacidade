@@ -24,8 +24,6 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ currentView,
       onNavigate('merchant');
     } else if (user.role === 'prestador') {
       onNavigate('provider');
-    } else if (user.role === 'entregador') {
-      onNavigate('courier');
     } else {
       onNavigate('my-orders');
     }
@@ -35,7 +33,6 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ currentView,
     currentView === 'my-orders' ||
     currentView === 'merchant' ||
     currentView === 'provider' ||
-    currentView === 'courier' ||
     currentView === 'admin';
 
   return (

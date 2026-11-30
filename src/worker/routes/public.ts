@@ -2,8 +2,8 @@
 import { DatabaseAdapter } from '../db';
 import { INITIAL_SCHEMA_SQL, runSchemaMigration } from '../schema_ddl';
 
-export async function handlePublicRoutes(req: { method: string; path: string; query?: any }, db: DatabaseAdapter) {
-  const { method, path } = req;
+export async function handlePublicRoutes(req: { method: string; path: string; query?: any; user?: any }, db: DatabaseAdapter) {
+  const { method, path, user } = req;
 
   // GET /api/public/initial-data (fast aggregated boot payload for homepage)
   if (method === 'GET' && path === '/api/public/initial-data') {
@@ -189,9 +189,23 @@ export async function handlePublicRoutes(req: { method: string; path: string; qu
     }
   }
 
-  // GET & POST /api/public/setup-db (One-click Cloudflare D1 initialization)
+  // GET & POST /api/public/setup-db (One-click Cloudflare D1 initialization - protected after initial setup)
   if ((method === 'GET' || method === 'POST') && path === '/api/public/setup-db') {
     try {
+      const usersTable = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='users'").first().catch(() => null);
+      if (usersTable) {
+        const adminExists = await db.prepare("SELECT id FROM users WHERE role IN ('superadmin', 'admin') LIMIT 1").first().catch(() => null);
+        if (adminExists && (!user || (user.role !== 'superadmin' && user.role !== 'admin'))) {
+          return {
+            status: 403,
+            data: {
+              ok: false,
+              error: 'Banco de dados já inicializado. Por segurança, esta rota exige autenticação de Super Admin.'
+            }
+          };
+        }
+      }
+
       await runSchemaMigration(db);
       
       const tablesRes = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name ASC").all();

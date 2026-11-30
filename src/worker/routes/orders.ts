@@ -1,5 +1,7 @@
-// Shop Carajás - Orders & Checkout Routes (Multi-store backend calculations, PIX & integrity)
+// Shop Carajás - Orders & Checkout Routes (Multi-store backend calculations, Asaas Split, PIX, Card & integrity)
 import { DatabaseAdapter } from '../db';
+import { AsaasService, AsaasSplitRule, getAsaasConfig } from '../services/asaas';
+import { constantTimeEqual } from '../services/secrets';
 import { User } from '../types';
 
 // Helper to generate PIX Copy & Paste string (BR Code standard format)
@@ -39,8 +41,11 @@ function generatePixPayload(key: string, beneficiary: string, city: string, amou
   return `${raw}${crcHex}`;
 }
 
-export async function handleOrdersRoutes(req: { method: string; path: string; body?: any; user?: User | null }, db: DatabaseAdapter) {
-  const { method, path, body, user } = req;
+export async function handleOrdersRoutes(
+  req: { method: string; path: string; query?: Record<string, string>; headers?: Record<string, string>; body?: any; user?: User | null },
+  db: DatabaseAdapter
+) {
+  const { method, path, query, headers, body, user } = req;
 
   // POST /api/orders (Create multi-store checkout order)
   if (method === 'POST' && path === '/api/orders') {
@@ -48,9 +53,12 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
       customer_name,
       customer_email,
       customer_phone,
+      customer_cpf_cnpj,
       delivery_type = 'delivery', // delivery | pickup
-      shipping_address, // { street, number, complement, neighborhood, reference_point }
+      shipping_address, // { street, number, complement, neighborhood, reference_point, zip_code }
       payment_method = 'pix', // pix | delivery_cash | delivery_card | credit_card
+      credit_card, // { holderName, number, expiryMonth, expiryYear, ccv }
+      installments = 1,
       items = [], // [ { product_id, quantity, selected_variation } ]
       notes
     } = body || {};
@@ -67,17 +75,29 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
       return { status: 400, data: { error: 'Endereço de entrega completo com bairro em Canaã dos Carajás é obrigatório.' } };
     }
 
-    // 1. Fetch products and stores from DB to verify stock, prices and availability
+    if (payment_method === 'credit_card') {
+      if (!credit_card?.holderName || !credit_card?.number || !credit_card?.expiryMonth || !credit_card?.expiryYear || !credit_card?.ccv) {
+        return { status: 400, data: { error: 'Preencha todos os dados do cartão de crédito para concluir a compra.' } };
+      }
+      const digitsCpf = String(customer_cpf_cnpj || '').replace(/\D/g, '');
+      if (digitsCpf.length !== 11 && digitsCpf.length !== 14) {
+        return { status: 400, data: { error: 'Informe um CPF ou CNPJ válido do titular para pagamento com cartão.' } };
+      }
+    }
+
+    // 1. Fetch products and stores from DB to verify stock, prices, wallet IDs and availability
     const productIds = items.map((it: any) => it.product_id);
     const placeholders = productIds.map(() => '?').join(',');
     const { results: dbProducts } = await db.prepare(`
       SELECT p.*, s.id as store_real_id, s.name as store_name, s.slug as store_slug,
              s.delivery_fee_base, s.free_delivery_minimum, s.commission_rate_override,
              s.street as store_street, s.number as store_number, s.neighborhood as store_neighborhood,
-             s.neighborhood_fees_json,
+             s.neighborhood_fees_json, s.asaas_wallet_id, s.plan_id,
+             COALESCE(sp.commission_discount_percent, 0) as plan_commission_discount,
              s.is_open, s.status as store_status
       FROM products p
       JOIN stores s ON s.id = p.store_id
+      LEFT JOIN subscription_plans sp ON sp.id = s.plan_id
       WHERE p.id IN (${placeholders})
     `).bind(...productIds).all();
 
@@ -167,9 +187,10 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
         }
       }
 
+      const planDiscount = Number(group.store.plan_commission_discount || 0);
       const commissionRate = group.store.commission_rate_override !== null && group.store.commission_rate_override !== undefined
         ? Number(group.store.commission_rate_override)
-        : defaultCommRate;
+        : Math.max(0, Number((defaultCommRate - planDiscount).toFixed(2)));
 
       const commissionAmount = Number(((storeSubtotal * commissionRate) / 100).toFixed(2));
       const storeNetAmount = Number((storeSubtotal - commissionAmount).toFixed(2));
@@ -180,6 +201,7 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
       subOrdersToCreate.push({
         store_id: storeId,
         store_name: group.store.store_name,
+        asaas_wallet_id: group.store.asaas_wallet_id ? String(group.store.asaas_wallet_id).trim() : '',
         store_address: `${group.store.store_street || ''}, ${group.store.store_number || ''} - ${group.store.store_neighborhood || 'Centro'}`,
         index: subOrderIndex++,
         store_subtotal: Number(storeSubtotal.toFixed(2)),
@@ -187,54 +209,171 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
         commission_rate: commissionRate,
         commission_amount: commissionAmount,
         store_net_amount: storeNetAmount,
-        delivery_model: delivery_type === 'pickup' ? 'pickup' : 'platform_courier',
+        delivery_model: delivery_type === 'pickup' ? 'pickup' : 'store_delivery',
         items: subOrderItems
       });
     }
 
     const orderGrandTotal = Number((orderTotalItems + orderTotalDelivery).toFixed(2));
     const orderId = 'ord_' + crypto.randomUUID().slice(0, 10);
-    const orderCode = 'CARAJAS-' + Math.floor(1000 + Math.random() * 9000);
+    const orderCode = 'SDC-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+    const accessToken = crypto.randomUUID().replace(/-/g, '');
 
-    // PIX Payload generation
-    const pixSetting = await db.prepare("SELECT value FROM platform_settings WHERE key = 'pix_key'").first<{ value: string }>();
-    const pixBeneficiary = await db.prepare("SELECT value FROM platform_settings WHERE key = 'pix_beneficiary'").first<{ value: string }>();
-    const pixKey = pixSetting?.value || 'financeiro@shopcarajas.com.br';
-    const beneficiaryName = pixBeneficiary?.value || 'SHOP CARAJAS LTDA';
-    const pixCode = generatePixPayload(pixKey, beneficiaryName, 'CANAA DOS CARAJAS', orderGrandTotal, orderCode);
+    // Check Asaas configuration & build multi-store Split rules
+    const asaasConfig = await getAsaasConfig(db);
+    const hasAsaasGateway = Boolean(asaasConfig.apiKey && asaasConfig.apiKey.trim().length > 10);
 
-    // Initial payment status
-    const initialPaymentStatus = payment_method === 'pix' ? 'pending' : 'confirmed';
+    const splitRules: AsaasSplitRule[] = [];
+    for (const sub of subOrdersToCreate) {
+      if (sub.asaas_wallet_id) {
+        const netStoreTransfer = Number((sub.store_net_amount + sub.delivery_fee).toFixed(2));
+        if (netStoreTransfer > 0) {
+          splitRules.push({
+            walletId: sub.asaas_wallet_id,
+            fixedValue: netStoreTransfer,
+            description: `Repasse ${sub.store_name} (${orderCode})`
+          });
+        }
+      }
+    }
+
+    if (payment_method === 'credit_card' && !hasAsaasGateway) {
+      return {
+        status: 400,
+        data: {
+          error: 'O pagamento por cartão de crédito online exige que a chave de API do Asaas esteja configurada no Painel Super Admin.'
+        }
+      };
+    }
+
+    // 2.5 Atomically reserve stock before gateway charge / persistence (with rollback on conflict or gateway error)
+    const reservedItems: Array<{ product_id: string; product_name: string; quantity: number }> = [];
+    const rollbackStock = async () => {
+      for (const r of reservedItems) {
+        await db.prepare('UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?')
+          .bind(r.quantity, r.product_id).run().catch(() => {});
+      }
+    };
+
+    for (const sub of subOrdersToCreate) {
+      for (const item of sub.items) {
+        const res = await db.prepare(
+          'UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ? AND stock_quantity >= ?'
+        ).bind(item.quantity, item.product_id, item.quantity).run();
+
+        if ((res.meta?.changes ?? 0) === 0) {
+          await rollbackStock();
+          return {
+            status: 409,
+            data: { error: `Estoque insuficiente para "${item.product_name}". Atualize seu carrinho e tente novamente.` }
+          };
+        }
+        reservedItems.push({ product_id: item.product_id, product_name: item.product_name, quantity: item.quantity });
+      }
+    }
+
+    // Generate payment charge (Asaas real/sandbox gateway if configured, or local PIX fallback)
+    let pixCode = '';
+    let pixQrBase64 = '';
+    let asaasChargeId: string | null = null;
+    let initialPaymentStatus: 'pending' | 'confirmed' =
+      payment_method === 'pix' || payment_method === 'credit_card' ? 'pending' : 'confirmed';
+
+    if (hasAsaasGateway && (payment_method === 'pix' || payment_method === 'credit_card')) {
+      const asaas = new AsaasService(asaasConfig);
+      try {
+        if (payment_method === 'pix') {
+          const pixRes = await asaas.createPixCharge({
+            orderId: orderCode,
+            amount: orderGrandTotal,
+            description: `Pedido ${orderCode} - Shop da Cidade`,
+            customer: {
+              name: customer_name,
+              email: customer_email,
+              phone: customer_phone,
+              cpfCnpj: customer_cpf_cnpj
+            },
+            split: splitRules.length > 0 ? splitRules : undefined
+          });
+          asaasChargeId = pixRes.chargeId;
+          pixCode = pixRes.pixCode || '';
+          pixQrBase64 = pixRes.pixQrBase64 || '';
+        } else if (payment_method === 'credit_card') {
+          const cardRes = await asaas.createCardCharge({
+            orderId: orderCode,
+            amount: orderGrandTotal,
+            description: `Pedido ${orderCode} - Shop da Cidade`,
+            customer: {
+              name: customer_name,
+              email: customer_email,
+              phone: customer_phone,
+              cpfCnpj: customer_cpf_cnpj,
+              postalCode: shipping_address?.zip_code || '68537000',
+              addressNumber: shipping_address?.number || 'S/N'
+            },
+            card: credit_card,
+            installments: Math.max(1, Math.min(12, Number(installments) || 1)),
+            split: splitRules.length > 0 ? splitRules : undefined
+          });
+          asaasChargeId = cardRes.chargeId;
+          if (cardRes.status === 'CONFIRMED' || cardRes.status === 'RECEIVED') {
+            initialPaymentStatus = 'confirmed';
+          }
+        }
+      } catch (asaasErr: any) {
+        await rollbackStock();
+        return {
+          status: 400,
+          data: {
+            error: asaasErr?.message || 'Não foi possível processar a cobrança no gateway Asaas. Verifique os dados informados.'
+          }
+        };
+      }
+    } else if (payment_method === 'pix') {
+      const pixSetting = await db.prepare("SELECT value FROM platform_settings WHERE key = 'pix_key'").first<{ value: string }>();
+      const pixBeneficiary = await db.prepare("SELECT value FROM platform_settings WHERE key = 'pix_beneficiary'").first<{ value: string }>();
+      const pixKey = pixSetting?.value || 'financeiro@shopdacidade.com.br';
+      const beneficiaryName = pixBeneficiary?.value || 'SHOP DA CIDADE LTDA';
+      pixCode = generatePixPayload(pixKey, beneficiaryName, 'CANAA DOS CARAJAS', orderGrandTotal, orderCode);
+    }
 
     // 3. Persist Order in database
     await db.prepare(`
       INSERT INTO orders (
-        id, order_code, user_id, customer_name, customer_email, customer_phone,
+        id, order_code, user_id, customer_name, customer_email, customer_phone, customer_cpf_cnpj,
         delivery_type, shipping_address_json, payment_method, payment_status,
-        pix_code, total_items, total_delivery_fee, total_discount, total_amount, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        asaas_charge_id, pix_code, pix_qr_base64, total_items, total_delivery_fee, total_discount, total_amount, notes, access_token
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     `).bind(
       orderId, orderCode, user?.id || null, customer_name, customer_email, customer_phone,
+      customer_cpf_cnpj ? String(customer_cpf_cnpj).replace(/\D/g, '') : null,
       delivery_type, JSON.stringify(shipping_address || null), payment_method, initialPaymentStatus,
-      pixCode, Number(orderTotalItems.toFixed(2)), Number(orderTotalDelivery.toFixed(2)),
-      orderGrandTotal, notes || null
+      asaasChargeId, pixCode || null, pixQrBase64 || null,
+      Number(orderTotalItems.toFixed(2)), Number(orderTotalDelivery.toFixed(2)),
+      orderGrandTotal, notes || null, accessToken
     ).run();
 
-    // 4. Persist Sub-orders and items, deduct stock
+    // 4. Persist Sub-orders and items
     for (const sub of subOrdersToCreate) {
       const subOrderId = 'subord_' + crypto.randomUUID().slice(0, 10);
       const subOrderCode = `${orderCode}-${sub.index}`;
+      const subInitialStatus = initialPaymentStatus === 'confirmed' ? 'preparing' : 'pending';
+      const splitNote = !sub.asaas_wallet_id && hasAsaasGateway && (payment_method === 'pix' || payment_method === 'credit_card')
+        ? 'Repasse manual pendente: loja sem Wallet ID Asaas configurado'
+        : sub.asaas_wallet_id && hasAsaasGateway
+        ? 'Split automático Asaas aplicado'
+        : null;
 
       await db.prepare(`
         INSERT INTO sub_orders (
           id, sub_order_code, order_id, store_id, status, delivery_model,
           store_subtotal, delivery_fee, commission_rate, commission_amount,
-          store_net_amount, courier_fee
-        ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)
+          store_net_amount, courier_fee, tracking_notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
-        subOrderId, subOrderCode, orderId, sub.store_id, sub.delivery_model,
+        subOrderId, subOrderCode, orderId, sub.store_id, subInitialStatus, sub.delivery_model,
         sub.store_subtotal, sub.delivery_fee, sub.commission_rate, sub.commission_amount,
-        sub.store_net_amount, sub.delivery_fee
+        sub.store_net_amount, sub.delivery_fee, splitNote
       ).run();
 
       for (const item of sub.items) {
@@ -247,27 +386,6 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
           item.id, subOrderId, item.product_id, item.product_name, item.product_image,
           item.product_sku, item.unit_price, item.quantity, item.subtotal, item.selected_variation
         ).run();
-
-        // Atomically decrement stock
-        await db.prepare(`
-          UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?
-        `).bind(item.quantity, item.product_id).run();
-      }
-
-      // If delivery is needed via platform courier, create delivery entry
-      if (sub.delivery_model === 'platform_courier') {
-        const deliveryId = 'deliv_' + crypto.randomUUID().slice(0, 10);
-        const destinationStr = `${shipping_address.street}, ${shipping_address.number} - ${shipping_address.neighborhood}, Canaã dos Carajás`;
-        await db.prepare(`
-          INSERT INTO deliveries (
-            id, sub_order_id, status, pickup_address, delivery_address,
-            delivery_fee, courier_earnings, platform_fee, customer_contact
-          ) VALUES (?, ?, 'waiting_courier', ?, ?, ?, ?, ?, ?)
-        `).bind(
-          deliveryId, subOrderId, sub.store_address, destinationStr,
-          sub.delivery_fee, Number((sub.delivery_fee * 0.8).toFixed(2)),
-          Number((sub.delivery_fee * 0.2).toFixed(2)), `${customer_name} (${customer_phone})`
-        ).run();
       }
     }
 
@@ -277,10 +395,15 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
         success: true,
         orderId,
         orderCode,
+        accessToken,
         totalAmount: orderGrandTotal,
         paymentMethod: payment_method,
         paymentStatus: initialPaymentStatus,
+        paymentGateway: hasAsaasGateway ? 'asaas' : 'local_pix',
+        asaasChargeId,
         pixCode,
+        pixQrBase64,
+        splitAppliedCount: splitRules.length,
         subOrdersCount: subOrdersToCreate.length
       }
     };
@@ -307,12 +430,13 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
         so.items = items.results;
       }
       ord.sub_orders = subOrders;
+      delete ord.access_token;
     }
 
     return { status: 200, data: { orders } };
   }
 
-  // GET /api/orders/:code (Order tracking by code)
+  // GET /api/orders/:code (Protected order tracking by owner, store merchant, admin, or order access_token)
   const orderCodeMatch = path.match(/^\/api\/orders\/([a-zA-Z0-9_-]+)$/);
   if (method === 'GET' && orderCodeMatch) {
     const code = orderCodeMatch[1];
@@ -324,20 +448,36 @@ export async function handleOrdersRoutes(req: { method: string; path: string; bo
 
     const { results: subOrders } = await db.prepare(`
       SELECT so.*, s.name as store_name, s.slug as store_slug, s.phone as store_phone,
-             s.neighborhood as store_neighborhood, s.whatsapp as store_whatsapp
+             s.neighborhood as store_neighborhood, s.whatsapp as store_whatsapp,
+             s.user_id as store_owner_id
       FROM sub_orders so
       JOIN stores s ON s.id = so.store_id
       WHERE so.order_id = ?
-    `).bind(order.id).all();
+    `).bind(order.id).all<any>();
+
+    const providedToken = query?.t || headers?.['x-order-token'] || headers?.['X-Order-Token'];
+    const isAdmin = Boolean(user && (user.role === 'admin' || user.role === 'superadmin'));
+    const isCustomerOwner = Boolean(user && order.user_id && order.user_id === user.id);
+    const isStoreOwner = Boolean(user && (subOrders || []).some((so: any) => so.store_owner_id === user.id));
+    const hasValidAccessToken = Boolean(order.access_token && providedToken && constantTimeEqual(providedToken, order.access_token));
+
+    if (!isAdmin && !isCustomerOwner && !isStoreOwner && !hasValidAccessToken) {
+      return {
+        status: 403,
+        data: { error: 'Acesso restrito. Faça login na sua conta ou utilize o link completo do seu pedido.' }
+      };
+    }
 
     for (const so of (subOrders as any[])) {
       const items = await db.prepare('SELECT * FROM order_items WHERE sub_order_id = ?').bind(so.id).all();
       so.items = items.results;
+      delete so.store_owner_id;
 
       const delivery = await db.prepare('SELECT * FROM deliveries WHERE sub_order_id = ?').bind(so.id).first();
       so.delivery = delivery;
     }
 
+    delete order.access_token;
     order.sub_orders = subOrders;
     return { status: 200, data: { order } };
   }

@@ -63,6 +63,7 @@ export interface Store {
   custom_announcement?: string;
   instagram?: string;
   neighborhood_fees_json?: string;
+  asaas_wallet_id?: string;
   created_at: string;
   updated_at: string;
 }
@@ -97,10 +98,12 @@ export interface Order {
   customer_name: string;
   customer_email: string;
   customer_phone: string;
+  customer_cpf_cnpj?: string;
   delivery_type: 'delivery' | 'pickup';
   shipping_address_json?: string;
   payment_method: 'pix' | 'delivery_cash' | 'delivery_card' | 'credit_card';
   payment_status: 'pending' | 'confirmed' | 'failed' | 'refunded';
+  asaas_charge_id?: string;
   pix_code?: string;
   pix_qr_base64?: string;
   total_items: number;
@@ -217,6 +220,7 @@ export interface ServiceProvider {
   portfolio_json?: string;
   rating_average: number;
   total_reviews: number;
+  asaas_wallet_id?: string;
   created_at: string;
 }
 

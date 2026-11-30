@@ -11,7 +11,6 @@ import {
   Shield,
   ShoppingBag,
   Store,
-  Truck,
   User as UserIcon,
   Wrench,
   X
@@ -270,16 +269,6 @@ export const Header: React.FC<HeaderProps> = ({
                       >
                         <Wrench className="w-4 h-4 text-teal-400" />
                         Painel do Prestador
-                      </button>
-                    )}
-
-                    {['entregador', 'superadmin', 'admin'].includes(user.role) && (
-                      <button
-                        onClick={() => { onNavigate('courier'); setIsUserMenuOpen(false); }}
-                        className="w-full text-left px-4 py-2 text-xs flex items-center gap-2.5 text-slate-200 hover:bg-slate-800"
-                      >
-                        <Truck className="w-4 h-4 text-cyan-400" />
-                        Painel do Entregador
                       </button>
                     )}
 

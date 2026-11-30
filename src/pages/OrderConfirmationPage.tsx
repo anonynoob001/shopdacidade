@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle,
   Copy,
@@ -11,6 +12,7 @@ import {
   Truck
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, formatBRL, formatDateBR } from '../services/api';
 import { Order } from '../worker/types';
@@ -28,10 +30,27 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({ or
   const [copied, setCopied] = useState(false);
   const [confirmingPix, setConfirmingPix] = useState(false);
   const [pixConfirmed, setPixConfirmed] = useState(false);
+  const [qrImageSrc, setQrImageSrc] = useState<string>('');
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const getOrderToken = () => {
+    try {
+      const urlToken = new URLSearchParams(window.location.search).get('t');
+      if (urlToken) {
+        sessionStorage.setItem(`order_token_${orderCode}`, urlToken);
+        return urlToken;
+      }
+      return sessionStorage.getItem(`order_token_${orderCode}`) || '';
+    } catch {
+      return '';
+    }
+  };
 
   const fetchOrder = async () => {
     try {
-      const res = await apiRequest<{ order: Order }>(`/api/orders/${orderCode}`);
+      const token = getOrderToken();
+      const query = token ? `?t=${encodeURIComponent(token)}` : '';
+      const res = await apiRequest<{ order: Order }>(`/api/orders/${encodeURIComponent(orderCode)}${query}`);
       setOrder(res.order);
       if (res.order.payment_status === 'confirmed') {
         setPixConfirmed(true);
@@ -56,6 +75,29 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({ or
     return () => clearInterval(interval);
   }, [orderCode, pixConfirmed]);
 
+  useEffect(() => {
+    if (!order?.pix_code && !order?.pix_qr_base64) {
+      setQrImageSrc('');
+      return;
+    }
+
+    if (order.pix_qr_base64) {
+      const val = order.pix_qr_base64.trim();
+      if (val.startsWith('data:') || val.startsWith('http://') || val.startsWith('https://')) {
+        setQrImageSrc(val);
+        return;
+      }
+      setQrImageSrc(`data:image/png;base64,${val}`);
+      return;
+    }
+
+    if (order.pix_code) {
+      QRCode.toDataURL(order.pix_code, { width: 220, margin: 1 })
+        .then(url => setQrImageSrc(url))
+        .catch(() => setQrImageSrc(''));
+    }
+  }, [order?.pix_code, order?.pix_qr_base64]);
+
   const handleCopyPix = () => {
     if (order?.pix_code) {
       navigator.clipboard.writeText(order.pix_code);
@@ -66,12 +108,13 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({ or
 
   const handleSimulatePixConfirm = async () => {
     setConfirmingPix(true);
+    setActionError(null);
     try {
-      await apiRequest(`/api/orders/${orderCode}/confirm-pix`, { method: 'POST' });
+      await apiRequest(`/api/orders/${encodeURIComponent(orderCode)}/confirm-pix`, { method: 'POST' });
       setPixConfirmed(true);
       await fetchOrder();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao confirmar pagamento.');
+      setActionError(err?.message || 'Falha ao confirmar pagamento.');
     } finally {
       setConfirmingPix(false);
     }
@@ -129,18 +172,39 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({ or
               <span className="text-xs text-amber-400 font-bold">Aguardando Pagamento</span>
             </div>
 
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Copie o código PIX abaixo e abra o aplicativo do seu banco na opção <strong>PIX Copia e Cola</strong>.
-              O beneficiário é <strong>SHOP CARAJAS LTDA</strong> no valor de <strong className="text-emerald-400">{formatBRL(order.total_amount)}</strong>.
-            </p>
+            <div className="flex flex-col sm:flex-row items-center gap-5">
+              {qrImageSrc && (
+                <div className="p-3 bg-white rounded-2xl shrink-0 shadow-md border border-slate-200">
+                  <img
+                    src={qrImageSrc}
+                    alt="QR Code PIX"
+                    className="w-40 h-40 object-contain"
+                  />
+                </div>
+              )}
 
-            <div className="relative">
-              <textarea
-                readOnly
-                rows={3}
-                value={order.pix_code || ''}
-                className="w-full p-3 bg-slate-950 font-mono text-[11px] text-emerald-300 rounded-xl border border-slate-800 focus:outline-none select-all"
-              />
+              <div className="flex-1 w-full space-y-3">
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Escaneie o QR Code ao lado ou copie o código PIX abaixo no aplicativo do seu banco na opção <strong>PIX Copia e Cola</strong>.
+                  Valor total: <strong className="text-emerald-400">{formatBRL(order.total_amount)}</strong>.
+                </p>
+
+                {order.asaas_charge_id && (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Cobrança PIX dinâmica processada via Asaas ({order.asaas_charge_id})
+                  </div>
+                )}
+
+                <div className="relative">
+                  <textarea
+                    readOnly
+                    rows={3}
+                    value={order.pix_code || ''}
+                    className="w-full p-3 bg-slate-950 font-mono text-[11px] text-emerald-300 rounded-xl border border-slate-800 focus:outline-none select-all"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="space-y-3 pt-1">
@@ -165,6 +229,13 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({ or
                   </button>
                 )}
               </div>
+
+              {actionError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{actionError}</span>
+                </div>
+              )}
 
               <div className="flex items-center gap-2.5 text-[11px] text-slate-300 bg-slate-950/70 p-3 rounded-xl border border-slate-800/80">
                 <div className="relative flex h-2 w-2">

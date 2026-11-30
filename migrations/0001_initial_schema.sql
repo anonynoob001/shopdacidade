@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS users (
   phone TEXT,
   role TEXT NOT NULL DEFAULT 'cliente', -- cliente, lojista, prestador, entregador, admin, superadmin
   is_active INTEGER NOT NULL DEFAULT 1,
+  two_factor_enabled INTEGER NOT NULL DEFAULT 0,
+  two_factor_secret TEXT,
+  two_factor_backup_codes TEXT,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -85,6 +88,8 @@ CREATE TABLE IF NOT EXISTS stores (
   theme_color_secondary TEXT DEFAULT '#0f172a',
   custom_announcement TEXT,
   instagram TEXT,
+  neighborhood_fees_json TEXT,
+  asaas_wallet_id TEXT,
   status TEXT NOT NULL DEFAULT 'active', -- pending, active, suspended
   is_featured INTEGER NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -148,10 +153,12 @@ CREATE TABLE IF NOT EXISTS orders (
   customer_name TEXT NOT NULL,
   customer_email TEXT NOT NULL,
   customer_phone TEXT NOT NULL,
+  customer_cpf_cnpj TEXT,
   delivery_type TEXT NOT NULL DEFAULT 'delivery', -- delivery, pickup
   shipping_address_json TEXT,
   payment_method TEXT NOT NULL DEFAULT 'pix', -- pix, delivery_cash, delivery_card, credit_card
   payment_status TEXT NOT NULL DEFAULT 'pending', -- pending, confirmed, failed, refunded
+  asaas_charge_id TEXT,
   pix_code TEXT,
   pix_qr_base64 TEXT,
   total_items REAL NOT NULL DEFAULT 0,
@@ -159,6 +166,7 @@ CREATE TABLE IF NOT EXISTS orders (
   total_discount REAL NOT NULL DEFAULT 0,
   total_amount REAL NOT NULL DEFAULT 0,
   notes TEXT,
+  access_token TEXT,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
@@ -249,6 +257,7 @@ CREATE TABLE IF NOT EXISTS service_providers (
   portfolio_json TEXT, -- array of photo items
   rating_average REAL NOT NULL DEFAULT 5.0,
   total_reviews INTEGER NOT NULL DEFAULT 0,
+  asaas_wallet_id TEXT,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -298,6 +307,7 @@ CREATE TABLE IF NOT EXISTS service_schedules (
   scheduled_date TEXT NOT NULL, -- YYYY-MM-DD
   scheduled_time_slot TEXT NOT NULL, -- 09:00, 14:00, etc.
   status TEXT NOT NULL DEFAULT 'requested', -- requested, confirmed, completed, cancelled
+  total_price REAL,
   notes TEXT,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (provider_id) REFERENCES service_providers(id) ON DELETE CASCADE,
@@ -395,6 +405,24 @@ CREATE TABLE IF NOT EXISTS notifications (
   is_read INTEGER NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  code TEXT NOT NULL,
+  expires_at DATETIME NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS auth_state (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  expires_at DATETIME NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Indices for high performance

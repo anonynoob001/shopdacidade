@@ -1,5 +1,6 @@
 // Shop Carajás - Service Provider Detail Page with Quotes & Scheduling
 import {
+  AlertCircle,
   ArrowLeft,
   Calendar,
   CheckCircle2,
@@ -39,6 +40,7 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
   const [quoteUrgency, setQuoteUrgency] = useState<'baixa' | 'media' | 'alta' | 'urgente'>('media');
   const [quoteSubmitting, setQuoteSubmitting] = useState(false);
   const [quoteSuccessMsg, setQuoteSuccessMsg] = useState<string | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
 
   // Scheduling modal state
   const [isScheduleOpen, setIsScheduleOpen] = useState(false);
@@ -79,6 +81,7 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
       return;
     }
     setQuoteSubmitting(true);
+    setQuoteError(null);
     try {
       const res = await apiRequest<{ success: boolean; quoteCode: string }>('/api/services/quotes', {
         method: 'POST',
@@ -94,7 +97,7 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
       setQuoteServiceTitle('');
       setQuoteDescription('');
     } catch (err: any) {
-      alert(err?.message || 'Falha ao enviar solicitação.');
+      setQuoteError(err?.message || 'Falha ao enviar solicitação.');
     } finally {
       setQuoteSubmitting(false);
     }
@@ -218,7 +221,7 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
           {/* Action CTAs */}
           <div className="flex flex-col gap-2.5 shrink-0 w-full sm:w-auto">
             <button
-              onClick={() => { setIsQuoteOpen(true); setQuoteSuccessMsg(null); }}
+              onClick={() => { setIsQuoteOpen(true); setQuoteSuccessMsg(null); setQuoteError(null); }}
               className="px-5 py-3 rounded-xl bg-[var(--theme-primary)] hover:opacity-90 text-[var(--theme-primary-text)] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition active:scale-95 cursor-pointer"
             >
               <MessageSquare className="w-4 h-4" />
@@ -321,6 +324,13 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
                 <p className="text-xs text-slate-500">Para: {provider.business_name}</p>
               </div>
             </div>
+
+            {quoteError && (
+              <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{quoteError}</span>
+              </div>
+            )}
 
             {quoteSuccessMsg ? (
               <div className="space-y-4">

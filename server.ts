@@ -1,11 +1,13 @@
 // Shop Carajás - Full-Stack Express Server (Port 3000 & Vite Middlewares)
 import express, { Request, Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createNodeSqliteAdapter, setGlobalDb } from './src/worker/db.ts';
 import { dispatchApiRequest } from './src/worker/router.ts';
+import { setMasterSecretKey } from './src/worker/services/secrets.ts';
 import { seedDatabase } from './src/worker/services/seed.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -29,6 +31,23 @@ async function startServer() {
     fs.mkdirSync(dataDir, { recursive: true });
   }
 
+  // Initialize or load persistent server-side encryption key for API secrets
+  const masterKeyPath = path.resolve(dataDir, '.master_secret');
+  try {
+    if (!process.env.SECRETS_ENCRYPTION_KEY && !process.env.ASAAS_ENCRYPTION_KEY) {
+      if (fs.existsSync(masterKeyPath)) {
+        const storedKey = fs.readFileSync(masterKeyPath, 'utf-8').trim();
+        if (storedKey) setMasterSecretKey(storedKey);
+      } else {
+        const generatedKey = crypto.randomBytes(32).toString('hex');
+        fs.writeFileSync(masterKeyPath, generatedKey, { mode: 0o600 });
+        setMasterSecretKey(generatedKey);
+      }
+    }
+  } catch (secErr) {
+    console.warn('[Shop da Cidade] Master secret setup note:', secErr);
+  }
+
   // Initialize SQLite database
   const dbPath = path.resolve(dataDir, 'shop_carajas.db');
   const sqliteInstance = new DatabaseSync(dbPath);
@@ -47,23 +66,63 @@ async function startServer() {
       sqliteInstance.exec(migrationSql);
     }
 
-    // Ensure stores custom theme columns exist
-    const storeCols = (sqliteInstance.prepare('PRAGMA table_info(stores)').all() as any[]).map(c => c.name);
-    const colsToAdd: [string, string][] = [
+    const ensureColumns = (table: string, cols: [string, string][]) => {
+      const existing = (sqliteInstance.prepare(`PRAGMA table_info(${table})`).all() as any[]).map(c => c.name);
+      for (const [col, def] of cols) {
+        if (!existing.includes(col)) {
+          try {
+            sqliteInstance.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def};`);
+          } catch {}
+        }
+      }
+    };
+
+    ensureColumns('stores', [
       ['theme_color_primary', "TEXT DEFAULT '#fdca04'"],
       ['theme_color_secondary', "TEXT DEFAULT '#0f172a'"],
       ['custom_announcement', 'TEXT'],
-      ['instagram', 'TEXT']
-    ];
-    for (const [col, def] of colsToAdd) {
-      if (!storeCols.includes(col)) {
-        try {
-          sqliteInstance.exec(`ALTER TABLE stores ADD COLUMN ${col} ${def};`);
-        } catch {
-          // column may already exist
-        }
-      }
-    }
+      ['instagram', 'TEXT'],
+      ['neighborhood_fees_json', 'TEXT'],
+      ['asaas_wallet_id', 'TEXT']
+    ]);
+
+    ensureColumns('service_providers', [
+      ['asaas_wallet_id', 'TEXT']
+    ]);
+
+    ensureColumns('orders', [
+      ['customer_cpf_cnpj', 'TEXT'],
+      ['asaas_charge_id', 'TEXT'],
+      ['access_token', 'TEXT']
+    ]);
+
+    ensureColumns('service_schedules', [
+      ['total_price', 'REAL']
+    ]);
+
+    ensureColumns('users', [
+      ['two_factor_enabled', 'INTEGER DEFAULT 0'],
+      ['two_factor_secret', 'TEXT'],
+      ['two_factor_backup_codes', 'TEXT']
+    ]);
+
+    sqliteInstance.exec(`
+      CREATE TABLE IF NOT EXISTS password_resets (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        code TEXT NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS auth_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+    `);
   } catch (migErr) {
     console.warn('[Shop da Cidade] Migration execution note:', migErr);
   }
@@ -74,6 +133,23 @@ async function startServer() {
   } catch (seedErr) {
     console.warn('[Shop Carajás] Database seed note:', seedErr);
   }
+
+  const uploadsDir = path.resolve(dataDir, 'uploads');
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+
+  // Serve locally uploaded media files in dev/Node server mode
+  app.get('/api/media/*', (req: Request, res: Response) => {
+    const relKey = req.path.replace(/^\/api\/media\//, '');
+    const resolved = path.resolve(uploadsDir, relKey);
+    if (!resolved.startsWith(uploadsDir + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).send('Media not found');
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(resolved);
+  });
 
   // Mount API router on /api/*
   app.all('/api/*', async (req: Request, res: Response) => {
@@ -88,13 +164,24 @@ async function startServer() {
         if (typeof v === 'string') queryObj[k] = v;
       }
 
+      const saveLocalMedia = async (objectKey: string, bytes: Uint8Array) => {
+        const target = path.resolve(uploadsDir, objectKey);
+        if (!target.startsWith(uploadsDir + path.sep)) {
+          throw new Error('Caminho inválido');
+        }
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, bytes);
+        return `/api/media/${objectKey}`;
+      };
+
       const apiRes = await dispatchApiRequest(
         {
           method: req.method,
           path: req.path,
           query: queryObj,
           headers: headersObj,
-          body: req.body
+          body: req.body,
+          saveLocalMedia
         },
         dbAdapter
       );

@@ -54,8 +54,6 @@ export interface SiteSettings {
   cloudflare_database_name?: string;
   cloudflare_account_id?: string;
   cloudflare_r2_bucket?: string;
-  supabase_url?: string;
-  supabase_anon_key?: string;
 }
 
 export const DEFAULT_SITE_COLORS = {

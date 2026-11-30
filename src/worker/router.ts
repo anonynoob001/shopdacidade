@@ -4,15 +4,16 @@ import { runCronTasks } from './jobs/cron';
 import { handleAdminRoutes } from './routes/admin';
 import { handleAuthRoutes } from './routes/auth';
 import { handleDeliveriesRoutes } from './routes/deliveries';
+import { handleMediaRoutes } from './routes/media';
 import { handleOrdersRoutes } from './routes/orders';
 import { handlePaymentsRoutes } from './routes/payments';
 import { handleProductsRoutes } from './routes/products';
 import { handlePublicRoutes } from './routes/public';
 import { handleServicesRoutes } from './routes/services';
 import { handleStoresRoutes } from './routes/stores';
+import { handleSubscriptionsRoutes } from './routes/subscriptions';
 import { getUserByToken } from './services/auth';
-import { INITIAL_SCHEMA_SQL } from './schema_ddl';
-import { seedDatabase } from './services/seed';
+import { ensureIncrementalSchema, runSchemaMigration } from './schema_ddl';
 import { User } from './types';
 
 export interface ApiRequest {
@@ -22,50 +23,14 @@ export interface ApiRequest {
   headers: Record<string, string>;
   body?: any;
   user?: User | null;
+  mediaBucket?: any;
+  saveLocalMedia?: (objectKey: string, bytes: Uint8Array, contentType: string) => Promise<string>;
 }
 
 export interface ApiResponse {
   status: number;
   headers?: Record<string, string>;
   data: any;
-}
-
-export function splitSqlStatements(sqlScript: string): string[] {
-  // Strip block comments /* ... */
-  const noBlock = sqlScript.replace(/\/\*[\s\S]*?\*\//g, '');
-  // Strip single-line comments -- ...
-  const noLine = noBlock.replace(/--[^\r\n]*/g, '');
-  return noLine
-    .split(';')
-    .map(s => s.trim())
-    .filter(s => s.length > 0);
-}
-
-export async function runSchemaMigration(db: DatabaseAdapter): Promise<{ success: boolean; totalExecuted: number }> {
-  const statements = splitSqlStatements(INITIAL_SCHEMA_SQL);
-  let totalExecuted = 0;
-
-  for (const sql of statements) {
-    try {
-      await db.prepare(sql).run();
-      totalExecuted++;
-    } catch {
-      try {
-        await db.exec(sql);
-        totalExecuted++;
-      } catch (err: any) {
-        // Many statements use IF NOT EXISTS or INSERT OR IGNORE, ignore normal duplicates
-        console.warn('[Shop da Cidade] Notice during SQL migration:', sql.slice(0, 50), err?.message);
-      }
-    }
-  }
-
-  // Ensure 2FA columns exist in users table
-  try { await db.prepare('ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER DEFAULT 0;').run(); } catch (_) {}
-  try { await db.prepare('ALTER TABLE users ADD COLUMN two_factor_secret TEXT;').run(); } catch (_) {}
-  try { await db.prepare('ALTER TABLE users ADD COLUMN two_factor_backup_codes TEXT;').run(); } catch (_) {}
-
-  return { success: true, totalExecuted };
 }
 
 let dbReady = false;
@@ -82,6 +47,8 @@ async function ensureDatabaseReady(db: DatabaseAdapter) {
       console.log('[Shop da Cidade] Initializing complete D1 schema and initial seeds...');
       await runSchemaMigration(db);
       console.log('[Shop da Cidade] D1 database initialized successfully.');
+    } else {
+      await ensureIncrementalSchema(db);
     }
 
     // Verify users table exists now
@@ -119,6 +86,10 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
     const authRes = await handleAuthRoutes(req, db);
     if (authRes) return authRes;
 
+    // 2.5. Media upload routes (Cloudflare R2 + Local)
+    const mediaRes = await handleMediaRoutes(req);
+    if (mediaRes) return mediaRes;
+
     // 3. Products routes
     const prodRes = await handleProductsRoutes(req, db);
     if (prodRes) return prodRes;
@@ -139,13 +110,17 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
     const servRes = await handleServicesRoutes(req, db);
     if (servRes) return servRes;
 
-    // 8. Admin routes
-    const adminRes = await handleAdminRoutes(req, db);
-    if (adminRes) return adminRes;
+    // 8. Subscription Plans & Billing routes (includes /api/admin/plans)
+    const subRes = await handleSubscriptionsRoutes(req, db);
+    if (subRes) return subRes;
 
-    // 9. Asaas Payments routes
+    // 9. Asaas Payments routes (includes /api/payments/webhook)
     const payRes = await handlePaymentsRoutes(req, db);
     if (payRes) return payRes;
+
+    // 10. Admin routes (/api/admin/*)
+    const adminRes = await handleAdminRoutes(req, db);
+    if (adminRes) return adminRes;
 
     // 10. Manual Cron Trigger endpoint (for testing cron jobs)
     if (req.method === 'POST' && req.path === '/api/cron/run') {

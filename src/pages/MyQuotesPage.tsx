@@ -1,5 +1,5 @@
 // Shop Carajás - Customer Quotes & Proposals Page
-import { ArrowLeft, Check, CheckCircle2, Clock, MessageSquare, Phone, Send, Wrench, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, CheckCircle2, Clock, MessageSquare, Phone, Send, Wrench, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, formatBRL, formatDateBR } from '../services/api';
@@ -14,6 +14,7 @@ export const MyQuotesPage: React.FC<MyQuotesPageProps> = ({ onNavigate }) => {
   const [quotes, setQuotes] = useState<QuoteRequest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [respondingId, setRespondingId] = useState<string | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
 
   const fetchQuotes = async () => {
     if (!user) {
@@ -36,6 +37,7 @@ export const MyQuotesPage: React.FC<MyQuotesPageProps> = ({ onNavigate }) => {
 
   const handleRespond = async (proposalId: string, action: 'accept' | 'reject') => {
     setRespondingId(proposalId);
+    setQuoteError(null);
     try {
       await apiRequest(`/api/services/proposals/${proposalId}/respond`, {
         method: 'POST',
@@ -43,7 +45,7 @@ export const MyQuotesPage: React.FC<MyQuotesPageProps> = ({ onNavigate }) => {
       });
       await fetchQuotes();
     } catch (err: any) {
-      alert(err?.message || 'Falha ao responder à proposta.');
+      setQuoteError(err?.message || 'Falha ao responder à proposta.');
     } finally {
       setRespondingId(null);
     }
@@ -80,6 +82,18 @@ export const MyQuotesPage: React.FC<MyQuotesPageProps> = ({ onNavigate }) => {
           Veja as propostas enviadas pelos prestadores de Canaã dos Carajás, compare valores e aprove a melhor proposta.
         </p>
       </div>
+
+      {quoteError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{quoteError}</span>
+          </div>
+          <button type="button" onClick={() => setQuoteError(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {isLoading ? (
         <div className="py-20 flex justify-center text-slate-400">

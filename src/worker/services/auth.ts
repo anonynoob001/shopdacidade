@@ -209,71 +209,108 @@ export function generateBackupCodes(count = 6): string[] {
 }
 
 // -------------------------------------------------------------
-// Short-Lived 2FA Temp Tokens (for pending 2FA step in login)
+// Short-Lived 2FA Temp Tokens (Persisted in DB for serverless)
 // -------------------------------------------------------------
-interface Temp2FAData {
-  userId: string;
-  expiresAt: number;
+async function ensureAuthStateTable(db: DatabaseAdapter): Promise<void> {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS auth_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    )
+  `).run().catch(() => {});
 }
-const temp2FAStore = new Map<string, Temp2FAData>();
 
-export function createTemp2FASession(userId: string): string {
+export async function createTemp2FASession(db: DatabaseAdapter, userId: string): Promise<string> {
+  await ensureAuthStateTable(db);
   const tempToken = 't2fa_' + crypto.randomUUID().replace(/-/g, '');
-  temp2FAStore.set(tempToken, {
-    userId,
-    expiresAt: Date.now() + 5 * 60 * 1000 // 5 minutes validity
-  });
+  const expiresAt = Date.now() + 5 * 60 * 1000;
+  await db.prepare(`
+    INSERT OR REPLACE INTO auth_state (key, value, expires_at)
+    VALUES (?, ?, ?)
+  `).bind(`2fa:${tempToken}`, JSON.stringify({ userId }), expiresAt).run();
   return tempToken;
 }
 
-export function verifyTemp2FASession(tempToken: string): string | null {
-  const data = temp2FAStore.get(tempToken);
-  if (!data) return null;
-  if (Date.now() > data.expiresAt) {
-    temp2FAStore.delete(tempToken);
+export async function verifyTemp2FASession(db: DatabaseAdapter, tempToken: string): Promise<string | null> {
+  if (!tempToken || !tempToken.startsWith('t2fa_')) return null;
+  await ensureAuthStateTable(db);
+  const key = `2fa:${tempToken}`;
+  const row = await db.prepare('SELECT value, expires_at FROM auth_state WHERE key = ?')
+    .bind(key).first<{ value: string; expires_at: number }>().catch(() => null);
+  await db.prepare('DELETE FROM auth_state WHERE key = ?').bind(key).run().catch(() => {});
+
+  if (!row || Date.now() > Number(row.expires_at)) {
     return null;
   }
-  temp2FAStore.delete(tempToken);
-  return data.userId;
+  try {
+    const parsed = JSON.parse(row.value);
+    return parsed?.userId || null;
+  } catch {
+    return null;
+  }
 }
 
 // -------------------------------------------------------------
-// Rate Limiter for Login (Anti-Brute Force Protection)
+// Rate Limiter for Login (Persisted in DB across Workers)
 // -------------------------------------------------------------
-interface RateLimitRecord {
-  attempts: number;
-  blockedUntil: number;
-}
-const loginRateLimitMap = new Map<string, RateLimitRecord>();
-
-export function checkLoginRateLimit(identifier: string): { allowed: boolean; waitMinutes?: number } {
-  const record = loginRateLimitMap.get(identifier);
-  if (!record) return { allowed: true };
+export async function checkLoginRateLimit(db: DatabaseAdapter, identifier: string): Promise<{ allowed: boolean; waitMinutes?: number }> {
+  await ensureAuthStateTable(db);
+  const key = `rl:${identifier.toLowerCase()}`;
+  const row = await db.prepare('SELECT value, expires_at FROM auth_state WHERE key = ?')
+    .bind(key).first<{ value: string; expires_at: number }>().catch(() => null);
+  if (!row) return { allowed: true };
 
   const now = Date.now();
+  let record: { attempts: number; blockedUntil: number };
+  try {
+    record = JSON.parse(row.value);
+  } catch {
+    return { allowed: true };
+  }
+
   if (record.blockedUntil > now) {
     const waitMinutes = Math.ceil((record.blockedUntil - now) / 60000);
     return { allowed: false, waitMinutes };
   }
 
-  if (record.blockedUntil <= now && record.attempts >= 5) {
-    // Reset after block expires
-    loginRateLimitMap.delete(identifier);
+  if (now > Number(row.expires_at) || (record.blockedUntil <= now && record.attempts >= 5)) {
+    await db.prepare('DELETE FROM auth_state WHERE key = ?').bind(key).run().catch(() => {});
     return { allowed: true };
   }
 
   return { allowed: true };
 }
 
-export function recordFailedLogin(identifier: string): void {
-  const record = loginRateLimitMap.get(identifier) || { attempts: 0, blockedUntil: 0 };
-  record.attempts += 1;
-  if (record.attempts >= 5) {
-    record.blockedUntil = Date.now() + 10 * 60 * 1000; // 10 minutes block
+export async function recordFailedLogin(db: DatabaseAdapter, identifier: string): Promise<void> {
+  await ensureAuthStateTable(db);
+  const key = `rl:${identifier.toLowerCase()}`;
+  const row = await db.prepare('SELECT value FROM auth_state WHERE key = ?')
+    .bind(key).first<{ value: string }>().catch(() => null);
+
+  let record = { attempts: 0, blockedUntil: 0 };
+  if (row?.value) {
+    try {
+      const parsed = JSON.parse(row.value);
+      if (typeof parsed?.attempts === 'number') record = parsed;
+    } catch {}
   }
-  loginRateLimitMap.set(identifier, record);
+
+  record.attempts += 1;
+  const now = Date.now();
+  if (record.attempts >= 5) {
+    record.blockedUntil = now + 10 * 60 * 1000; // 10 minutes block
+  }
+  const expiresAt = Math.max(record.blockedUntil, now + 15 * 60 * 1000);
+
+  await db.prepare(`
+    INSERT OR REPLACE INTO auth_state (key, value, expires_at)
+    VALUES (?, ?, ?)
+  `).bind(key, JSON.stringify(record), expiresAt).run().catch(() => {});
 }
 
-export function clearFailedLogin(identifier: string): void {
-  loginRateLimitMap.delete(identifier);
+export async function clearFailedLogin(db: DatabaseAdapter, identifier: string): Promise<void> {
+  const key = `rl:${identifier.toLowerCase()}`;
+  await db.prepare('DELETE FROM auth_state WHERE key = ?').bind(key).run().catch(() => {});
 }
+

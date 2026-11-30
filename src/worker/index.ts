@@ -2,6 +2,7 @@
 import { getDb } from './db';
 import { runCronTasks } from './jobs/cron';
 import { dispatchApiRequest } from './router';
+import { setRuntimeEnv } from './services/secrets';
 
 export interface Env {
   DB: any; // Cloudflare D1 Database binding
@@ -10,12 +11,35 @@ export interface Env {
   ENVIRONMENT?: string;
   APP_URL?: string;
   CITY_NAME?: string;
+  SECRETS_ENCRYPTION_KEY?: string;
+  ASAAS_API_KEY?: string;
+  ASAAS_WEBHOOK_TOKEN?: string;
+  ASAAS_ENVIRONMENT?: string;
 }
 
 export default {
   // HTTP Fetch Handler
   async fetch(request: Request, env: Env, ctx: any): Promise<Response> {
+    setRuntimeEnv(env);
     const url = new URL(request.url);
+
+    // Serve uploaded binary media from Cloudflare R2
+    if (request.method === 'GET' && url.pathname.startsWith('/api/media/')) {
+      const key = url.pathname.replace(/^\/api\/media\//, '');
+      if (env.MEDIA_BUCKET && key) {
+        const obj = await env.MEDIA_BUCKET.get(key);
+        if (!obj) {
+          return new Response('Media not found', { status: 404 });
+        }
+        const headers = new Headers();
+        obj.writeHttpMetadata?.(headers);
+        headers.set('etag', obj.httpEtag || '');
+        headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        headers.set('Access-Control-Allow-Origin', '*');
+        return new Response(obj.body, { status: 200, headers });
+      }
+      return new Response('Media storage not configured', { status: 404 });
+    }
 
     // Route /api/* to the universal API Router
     if (url.pathname.startsWith('/api/')) {
@@ -52,7 +76,8 @@ export default {
           path: url.pathname,
           query: queryObj,
           headers: headersObj,
-          body
+          body,
+          mediaBucket: env.MEDIA_BUCKET
         },
         db
       );

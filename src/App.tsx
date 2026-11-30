@@ -9,7 +9,6 @@ import { ThemeProvider, useSiteTheme } from './context/ThemeContext';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { AuthModal } from './pages/AuthModal';
 import { CartPage } from './pages/CartPage';
-import { CourierDashboard } from './pages/CourierDashboard';
 import { HomePage } from './pages/HomePage';
 import { MerchantDashboard } from './pages/MerchantDashboard';
 import { MyOrdersPage } from './pages/MyOrdersPage';
@@ -23,6 +22,7 @@ import { ProviderDetailPage } from './pages/ProviderDetailPage';
 import { ServicesPage } from './pages/ServicesPage';
 import { StoreDetailPage } from './pages/StoreDetailPage';
 import { StoresPage } from './pages/StoresPage';
+import { LegalPage } from './pages/LegalPage';
 
 function parseLocationToRoute(): { view: string; param?: string } {
   if (typeof window === 'undefined') return { view: 'home' };
@@ -68,13 +68,15 @@ function parseLocationToRoute(): { view: string; param?: string } {
   }
   if (pathname.includes('/merchant') || pathname.includes('/lojista')) return { view: 'merchant' };
   if (pathname.includes('/prestador') || pathname.includes('/provider')) return { view: 'provider' };
-  if (pathname.includes('/entregador') || pathname.includes('/courier')) return { view: 'courier' };
   if (pathname.includes('/parceiro') || pathname.includes('/cadastro')) return { view: 'partner-register' };
   if (pathname.includes('/lojas') || pathname.includes('/stores')) return { view: 'stores' };
   if (pathname.includes('/produtos') || pathname.includes('/products')) return { view: 'products' };
   if (pathname.includes('/servicos') || pathname.includes('/services')) return { view: 'services' };
   if (pathname.includes('/carrinho') || pathname.includes('/cart')) return { view: 'cart' };
   if (pathname.includes('/pedidos') || pathname.includes('/meus-pedidos')) return { view: 'my-orders' };
+  if (pathname.includes('/termos')) return { view: 'terms' };
+  if (pathname.includes('/privacidade') || pathname.includes('/lgpd')) return { view: 'privacy' };
+  if (pathname.includes('/regras-taxas') || pathname.includes('/taxas')) return { view: 'fees' };
 
   return { view: 'home' };
 }
@@ -135,12 +137,16 @@ function ShopCidadeApp() {
       newPath = '/merchant';
     } else if (view === 'provider') {
       newPath = '/prestador';
-    } else if (view === 'courier') {
-      newPath = '/entregador';
     } else if (view === 'admin') {
       newPath = '/painel';
     } else if (view === 'partner-register') {
       newPath = '/parceiro';
+    } else if (view === 'terms') {
+      newPath = '/termos';
+    } else if (view === 'privacy') {
+      newPath = '/privacidade';
+    } else if (view === 'fees') {
+      newPath = '/regras-taxas';
     }
 
     try {
@@ -233,16 +239,16 @@ function ShopCidadeApp() {
           <ProviderDashboard onNavigate={handleNavigate} />
         )}
 
-        {currentView === 'courier' && (
-          <CourierDashboard onNavigate={handleNavigate} />
-        )}
-
         {currentView === 'admin' && (
           <AdminDashboard onNavigate={handleNavigate} />
         )}
 
         {currentView === 'partner-register' && (
           <PartnerRegisterPage onNavigate={handleNavigate} />
+        )}
+
+        {(currentView === 'terms' || currentView === 'privacy' || currentView === 'fees') && (
+          <LegalPage section={currentView as 'terms' | 'privacy' | 'fees'} onNavigate={handleNavigate} />
         )}
       </main>
 

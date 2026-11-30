@@ -1,9 +1,11 @@
 // Cloudflare Pages Function adapter for /api/* routes
 import { getDb } from '../../src/worker/db';
 import { dispatchApiRequest } from '../../src/worker/router';
+import { setRuntimeEnv } from '../../src/worker/services/secrets';
 
 export async function onRequest(context: any): Promise<Response> {
   const { request, env } = context;
+  setRuntimeEnv(env);
   const url = new URL(request.url);
 
   // Handle OPTIONS preflight
@@ -16,6 +18,24 @@ export async function onRequest(context: any): Promise<Response> {
         'Access-Control-Allow-Headers': 'Content-Type, Authorization'
       }
     });
+  }
+
+  // Serve uploaded binary media from Cloudflare R2
+  if (request.method === 'GET' && url.pathname.startsWith('/api/media/')) {
+    const key = url.pathname.replace(/^\/api\/media\//, '');
+    if (env?.MEDIA_BUCKET && key) {
+      const obj = await env.MEDIA_BUCKET.get(key);
+      if (!obj) {
+        return new Response('Media not found', { status: 404 });
+      }
+      const headers = new Headers();
+      obj.writeHttpMetadata?.(headers);
+      headers.set('etag', obj.httpEtag || '');
+      headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+      headers.set('Access-Control-Allow-Origin', '*');
+      return new Response(obj.body, { status: 200, headers });
+    }
+    return new Response('Media storage not configured', { status: 404 });
   }
 
   // Parse headers
@@ -52,7 +72,8 @@ export async function onRequest(context: any): Promise<Response> {
         path: url.pathname,
         query: queryObj,
         headers: headersObj,
-        body
+        body,
+        mediaBucket: env?.MEDIA_BUCKET
       },
       db
     );

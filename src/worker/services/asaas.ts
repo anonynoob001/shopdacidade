@@ -1,11 +1,13 @@
 // Shop da Cidade - Asaas Payment Gateway Integration Service
 import { DatabaseAdapter } from '../db';
+import { decryptSecret, getEnvVar } from './secrets';
 
 export interface AsaasConfig {
   apiKey: string;
   environment: 'sandbox' | 'production';
   webhookToken?: string;
   defaultCommissionPercent: number;
+  usingEnvKey?: boolean;
 }
 
 export interface AsaasCustomerInput {
@@ -51,16 +53,30 @@ export interface CreateCardChargeParams {
 }
 
 export async function getAsaasConfig(db: DatabaseAdapter): Promise<AsaasConfig> {
-  const apiKeyRow = await db.prepare("SELECT value FROM platform_settings WHERE key = 'asaas_api_key'").first<{ value: string }>();
-  const envRow = await db.prepare("SELECT value FROM platform_settings WHERE key = 'asaas_environment'").first<{ value: string }>();
-  const webhookTokenRow = await db.prepare("SELECT value FROM platform_settings WHERE key = 'asaas_webhook_token'").first<{ value: string }>();
-  const commissionRow = await db.prepare("SELECT value FROM platform_settings WHERE key = 'default_commission_rate'").first<{ value: string }>();
+  const [apiKeyRow, envRow, webhookTokenRow, commissionRow] = await Promise.all([
+    db.prepare("SELECT value FROM platform_settings WHERE key = 'asaas_api_key'").first<{ value: string }>(),
+    db.prepare("SELECT value FROM platform_settings WHERE key = 'asaas_environment'").first<{ value: string }>(),
+    db.prepare("SELECT value FROM platform_settings WHERE key = 'asaas_webhook_token'").first<{ value: string }>(),
+    db.prepare("SELECT value FROM platform_settings WHERE key = 'default_commission_rate'").first<{ value: string }>()
+  ]);
+
+  const envApiKey = getEnvVar('ASAAS_API_KEY');
+  const dbApiKey = await decryptSecret(apiKeyRow?.value);
+  const finalApiKey = envApiKey || dbApiKey || '';
+
+  const envWebhook = getEnvVar('ASAAS_WEBHOOK_TOKEN');
+  const dbWebhook = await decryptSecret(webhookTokenRow?.value);
+  const finalWebhook = envWebhook || dbWebhook || '';
+
+  const envMode = getEnvVar('ASAAS_ENVIRONMENT');
+  const rawEnv = envMode || envRow?.value || 'sandbox';
 
   return {
-    apiKey: apiKeyRow?.value || '',
-    environment: (envRow?.value === 'production' ? 'production' : 'sandbox') as 'sandbox' | 'production',
-    webhookToken: webhookTokenRow?.value || '',
-    defaultCommissionPercent: commissionRow ? parseFloat(commissionRow.value) : 8.0
+    apiKey: finalApiKey,
+    environment: (rawEnv === 'production' ? 'production' : 'sandbox') as 'sandbox' | 'production',
+    webhookToken: finalWebhook,
+    defaultCommissionPercent: commissionRow ? parseFloat(commissionRow.value) : 8.0,
+    usingEnvKey: Boolean(envApiKey)
   };
 }
 

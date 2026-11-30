@@ -165,6 +165,12 @@ export async function handleServicesRoutes(req: { method: string; path: string; 
     if (!provider) return { status: 403, data: { error: 'Apenas prestadores podem enviar propostas.' } };
 
     const quoteId = proposalMatch[1];
+    const quoteOwnerCheck = await db.prepare('SELECT id, user_id, service_title FROM quote_requests WHERE id = ? AND provider_id = ?')
+      .bind(quoteId, provider.id).first<any>();
+    if (!quoteOwnerCheck) {
+      return { status: 403, data: { error: 'Solicitação de orçamento não encontrada ou não pertence a este prestador.' } };
+    }
+
     const { proposal_text, estimated_price, materials_included, estimated_days, valid_until } = body || {};
 
     if (!proposal_text || !estimated_price) {
@@ -308,8 +314,114 @@ export async function handleServicesRoutes(req: { method: string; path: string; 
       return { status: 400, data: { error: 'Status inválido.' } };
     }
 
+    const schedule = await db.prepare(`
+      SELECT ss.id, ss.user_id, sp.user_id as provider_user_id
+      FROM service_schedules ss
+      JOIN service_providers sp ON sp.id = ss.provider_id
+      WHERE ss.id = ?
+    `).bind(scheduleId).first<any>();
+
+    if (!schedule) {
+      return { status: 404, data: { error: 'Agendamento não encontrado.' } };
+    }
+
+    const isAdmin = user.role === 'admin' || user.role === 'superadmin';
+    const isProviderOwner = schedule.provider_user_id === user.id;
+    const isClientCancelling = schedule.user_id === user.id && status === 'cancelled';
+
+    if (!isAdmin && !isProviderOwner && !isClientCancelling) {
+      return { status: 403, data: { error: 'Sem permissão para alterar este agendamento.' } };
+    }
+
     await db.prepare('UPDATE service_schedules SET status = ? WHERE id = ?').bind(status, scheduleId).run();
     return { status: 200, data: { success: true, status } };
+  }
+
+  // PUT /api/services/my-provider (Provider updates profile & Asaas Wallet ID)
+  if (method === 'PUT' && path === '/api/services/my-provider') {
+    if (!user) return { status: 401, data: { error: 'Autenticação necessária.' } };
+
+    const provider = await db.prepare('SELECT * FROM service_providers WHERE user_id = ?').bind(user.id).first<any>();
+    if (!provider) return { status: 404, data: { error: 'Perfil de prestador não encontrado.' } };
+
+    const { business_name, specialty, description, phone, whatsapp, starting_price, asaas_wallet_id } = body || {};
+
+    await db.prepare(`
+      UPDATE service_providers SET
+        business_name = COALESCE(?, business_name),
+        specialty = COALESCE(?, specialty),
+        description = COALESCE(?, description),
+        phone = COALESCE(?, phone),
+        whatsapp = COALESCE(?, whatsapp),
+        starting_price = COALESCE(?, starting_price),
+        asaas_wallet_id = ?,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).bind(
+      business_name || null,
+      specialty || null,
+      description !== undefined ? description : null,
+      phone !== undefined ? phone : null,
+      whatsapp !== undefined ? whatsapp : null,
+      starting_price !== undefined ? Number(starting_price) : null,
+      asaas_wallet_id !== undefined ? (String(asaas_wallet_id).trim() || null) : provider.asaas_wallet_id || null,
+      provider.id
+    ).run();
+
+    const updated = await db.prepare('SELECT * FROM service_providers WHERE id = ?').bind(provider.id).first();
+    return { status: 200, data: { success: true, provider: updated } };
+  }
+
+  // POST /api/services/providers/register (Logged-in user registers a Service Provider profile)
+  if (method === 'POST' && path === '/api/services/providers/register') {
+    if (!user) return { status: 401, data: { error: 'Autenticação necessária.' } };
+
+    const existing = await db.prepare('SELECT * FROM service_providers WHERE user_id = ?').bind(user.id).first();
+    if (existing) {
+      return { status: 400, data: { error: 'Você já possui um perfil de prestador de serviços cadastrado.' } };
+    }
+
+    const { business_name, category_id, specialty, description, neighborhood, phone, whatsapp, starting_price, hourly_rate_estimate, photo_url } = body || {};
+    const finalBusinessName = (business_name || user.name || '').trim();
+    if (!finalBusinessName) {
+      return { status: 400, data: { error: 'Nome profissional ou empresa é obrigatório.' } };
+    }
+
+    let validCategoryId = category_id || 'scat_obras';
+    const catCheck = await db.prepare('SELECT id FROM service_categories WHERE id = ?').bind(validCategoryId).first<{ id: string }>();
+    if (!catCheck) {
+      const fallbackCat = await db.prepare('SELECT id FROM service_categories WHERE is_active = 1 ORDER BY sort_order ASC LIMIT 1').first<{ id: string }>();
+      validCategoryId = fallbackCat?.id || 'scat_obras';
+    }
+
+    const baseSlug = finalBusinessName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'prestador';
+    const providerSlug = `${baseSlug}-${Math.floor(Math.random() * 899 + 100)}`;
+    const providerId = 'prov_' + crypto.randomUUID().slice(0, 10);
+    const specialtyText = (specialty || '').trim() || `Serviços de ${finalBusinessName} em Canaã dos Carajás`;
+    const price = Number(starting_price ?? hourly_rate_estimate) || 80.00;
+    const finalPhoto = photo_url || 'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?w=300&h=300&fit=crop&q=80';
+
+    await db.prepare(`
+      INSERT INTO service_providers (
+        id, user_id, business_name, slug, photo_url, category_id, specialty,
+        description, phone, whatsapp, neighborhoods_json, starting_price,
+        availability_status, is_approved, is_featured
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', 1, 0)
+    `).bind(
+      providerId, user.id, finalBusinessName, providerSlug, finalPhoto, validCategoryId, specialtyText,
+      description || `Serviços profissionais de ${finalBusinessName} em Canaã dos Carajás.`,
+      phone || user.phone || null,
+      whatsapp || phone || user.phone || null,
+      JSON.stringify([neighborhood || 'Todos os bairros de Canaã dos Carajás']),
+      price
+    ).run();
+
+    if (user.role === 'cliente') {
+      await db.prepare("UPDATE users SET role = 'prestador', updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(user.id).run();
+    }
+
+    const created = await db.prepare('SELECT * FROM service_providers WHERE id = ?').bind(providerId).first();
+    return { status: 201, data: { success: true, provider: created } };
   }
 
   return null;

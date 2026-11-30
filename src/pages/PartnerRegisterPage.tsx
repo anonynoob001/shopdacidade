@@ -1,19 +1,12 @@
-// Shop da Cidade - Partner Registration (Lojistas, Prestadores de Serviços & Entregadores)
+// Shop da Cidade - Partner Registration (Lojistas & Prestadores de Serviços)
 import {
   ArrowLeft,
   CheckCircle2,
-  DollarSign,
-  MapPin,
-  MessageSquare,
-  Package,
-  Phone,
-  ShieldCheck,
   Store,
-  Truck,
   UserCheck,
   Wrench
 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, CANAA_NEIGHBORHOODS, STORE_CATEGORIES } from '../services/api';
 
@@ -21,9 +14,25 @@ interface PartnerRegisterPageProps {
   onNavigate: (view: string, param?: string) => void;
 }
 
+interface ServiceCategoryOption {
+  id: string;
+  name: string;
+}
+
+const DEFAULT_SERVICE_CATEGORIES: ServiceCategoryOption[] = [
+  { id: 'scat_saude', name: 'Óticas, Clínicas & Saúde' },
+  { id: 'scat_climatizacao', name: 'Climatização & Ar-Condicionado' },
+  { id: 'scat_eletrica', name: 'Eletricista Residencial & Padrão' },
+  { id: 'scat_beleza', name: 'Barbearias & Salões de Beleza' },
+  { id: 'scat_hidraulica', name: 'Encanador & Hidráulica' },
+  { id: 'scat_obras', name: 'Pedreiros, Pintores & Reformas' },
+  { id: 'scat_limpeza', name: 'Diaristas, Faxina & Pós-Obra' }
+];
+
 export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavigate }) => {
-  const { user, login } = useAuth();
-  const [partnerType, setPartnerType] = useState<'store' | 'provider' | 'courier'>('store');
+  const { user, login, refreshUser } = useAuth();
+  const [partnerType, setPartnerType] = useState<'store' | 'provider'>('store');
+  const [serviceCategories, setServiceCategories] = useState<ServiceCategoryOption[]>(DEFAULT_SERVICE_CATEGORIES);
 
   // Account fields (if not logged in)
   const [name, setName] = useState(user?.name || '');
@@ -41,24 +50,39 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
 
   // Provider fields
   const [providerBusinessName, setProviderBusinessName] = useState('');
-  const [providerCategoryId, setProviderCategoryId] = useState('cat_serv_reformas');
+  const [providerCategoryId, setProviderCategoryId] = useState('scat_climatizacao');
+  const [providerSpecialty, setProviderSpecialty] = useState('');
   const [providerHourlyRate, setProviderHourlyRate] = useState('80.00');
+  const [providerWhatsapp, setProviderWhatsapp] = useState('');
   const [providerDesc, setProviderDesc] = useState('');
   const [providerNeighborhood, setProviderNeighborhood] = useState('Centro');
 
-  // Courier fields
-  const [courierVehicleType, setCourierVehicleType] = useState('moto');
-  const [courierPlate, setCourierPlate] = useState('');
-  const [courierNeighborhood, setCourierNeighborhood] = useState('Centro');
-
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
-  const [registeredRole, setRegisteredRole] = useState<'lojista' | 'prestador' | 'entregador'>('lojista');
+  const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [registeredRole, setRegisteredRole] = useState<'lojista' | 'prestador'>('lojista');
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiRequest<{ serviceCategories?: ServiceCategoryOption[] }>('/api/public/initial-data')
+      .then(res => {
+        if (res?.serviceCategories && res.serviceCategories.length > 0) {
+          setServiceCategories(res.serviceCategories);
+          if (!res.serviceCategories.some(c => c.id === providerCategoryId)) {
+            setProviderCategoryId(res.serviceCategories[0].id);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!acceptedTerms) {
+      setError('Você precisa aceitar os Termos de Uso, Política de Privacidade e Regras de Comissões.');
+      return;
+    }
     setIsSubmitting(true);
 
     try {
@@ -68,12 +92,12 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
           throw new Error('A senha deve ter no mínimo 6 caracteres.');
         }
 
-        const role = partnerType === 'store' ? 'lojista' : partnerType === 'provider' ? 'prestador' : 'entregador';
+        const role: 'lojista' | 'prestador' = partnerType === 'store' ? 'lojista' : 'prestador';
         const payload: any = {
           name,
           email,
           password,
-          phone: phone || (partnerType === 'store' ? storeWhatsapp : ''),
+          phone: phone || (partnerType === 'store' ? storeWhatsapp : providerWhatsapp),
           role
         };
 
@@ -84,16 +108,14 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
           payload.whatsapp = storeWhatsapp || phone;
           payload.description = storeDesc;
           payload.delivery_fee_base = parseFloat(storeDeliveryFee) || 7.0;
-        } else if (partnerType === 'provider') {
+        } else {
           payload.business_name = providerBusinessName || name;
           payload.category_id = providerCategoryId;
-          payload.hourly_rate_estimate = parseFloat(providerHourlyRate) || 80.0;
+          payload.specialty = providerSpecialty.trim() || providerBusinessName || name;
+          payload.starting_price = parseFloat(providerHourlyRate) || 80.0;
           payload.description = providerDesc;
           payload.neighborhood = providerNeighborhood;
-        } else if (partnerType === 'courier') {
-          payload.vehicle_type = courierVehicleType;
-          payload.vehicle_plate = courierPlate;
-          payload.neighborhood = courierNeighborhood;
+          payload.whatsapp = providerWhatsapp || phone;
         }
 
         const registerRes = await apiRequest<{ token: string; user: any }>('/api/auth/register', {
@@ -102,7 +124,10 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
         });
 
         if (registerRes.token) {
-          login(registerRes.token, registerRes.user);
+          localStorage.setItem('shop_carajas_token', registerRes.token);
+          await refreshUser();
+        } else if (registerRes.user) {
+          await login(email, password);
         }
 
         setRegisteredRole(role);
@@ -123,32 +148,24 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
             })
           });
           setRegisteredRole('lojista');
-        } else if (partnerType === 'provider') {
+        } else {
           await apiRequest('/api/services/providers/register', {
             method: 'POST',
             body: JSON.stringify({
               business_name: providerBusinessName || user.name,
               category_id: providerCategoryId,
-              hourly_rate_estimate: parseFloat(providerHourlyRate) || 80.0,
+              specialty: providerSpecialty.trim() || providerBusinessName || user.name,
+              starting_price: parseFloat(providerHourlyRate) || 80.0,
               description: providerDesc,
               neighborhood: providerNeighborhood,
               phone: phone || user.phone,
-              whatsapp: storeWhatsapp || user.phone
+              whatsapp: providerWhatsapp || phone || user.phone
             })
           });
           setRegisteredRole('prestador');
-        } else if (partnerType === 'courier') {
-          await apiRequest('/api/deliveries/register-courier', {
-            method: 'POST',
-            body: JSON.stringify({
-              vehicle_type: courierVehicleType,
-              vehicle_plate: courierPlate,
-              neighborhood: courierNeighborhood
-            })
-          });
-          setRegisteredRole('entregador');
         }
 
+        await refreshUser();
         setSuccess(true);
       }
     } catch (err: any) {
@@ -175,9 +192,8 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
           </div>
           <h2 className="text-2xl font-black text-slate-900 tracking-tight">Cadastro Concluído com Sucesso!</h2>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
-            {registeredRole === 'lojista' && 'Sua loja já foi criada no Shop da Cidade! Você pode personalizar cores, logotipo, cadastrar produtos e começar a vender.'}
-            {registeredRole === 'prestador' && 'Seu perfil profissional de prestador de serviços foi criado com sucesso! Você já pode receber pedidos de orçamento em Canaã.'}
-            {registeredRole === 'entregador' && 'Seu cadastro de entregador parceiro foi aprovado! Você já pode aceitar entregas e acompanhar rotas.'}
+            {registeredRole === 'lojista' && 'Sua loja já foi criada no Shop da Cidade! Você pode personalizar cores, logotipo, cadastrar produtos e ativar entregas integradas (Vai na Bag, entrega própria ou retirada).'}
+            {registeredRole === 'prestador' && 'Seu perfil profissional de prestador de serviços foi criado com sucesso! Você já pode receber pedidos de orçamento e agendamentos em Canaã.'}
           </p>
           <div className="pt-2 flex flex-col sm:flex-row justify-center gap-3">
             {registeredRole === 'lojista' && (
@@ -194,14 +210,6 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                 className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-md transition"
               >
                 Acessar Painel de Prestador
-              </button>
-            )}
-            {registeredRole === 'entregador' && (
-              <button
-                onClick={() => onNavigate('courier')}
-                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-md transition"
-              >
-                Acessar Painel de Entregas
               </button>
             )}
             <button
@@ -225,7 +233,7 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
           </div>
 
           {/* Type Switcher */}
-          <div className="grid grid-cols-3 gap-2 p-1.5 bg-slate-100 rounded-2xl">
+          <div className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-2xl">
             <button
               type="button"
               onClick={() => setPartnerType('store')}
@@ -248,19 +256,7 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
               }`}
             >
               <Wrench className="w-4 h-4 text-amber-500" />
-              <span>Prestador</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPartnerType('courier')}
-              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                partnerType === 'courier'
-                  ? 'bg-white text-slate-900 shadow-sm border border-slate-200'
-                  : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              <Truck className="w-4 h-4 text-amber-500" />
-              <span>Entregador</span>
+              <span>Prestador de Serviços</span>
             </button>
           </div>
 
@@ -411,36 +407,48 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
             {/* TAB: PROVIDER FORM */}
             {partnerType === 'provider' && (
               <>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Nome Profissional / Empresa de Serviços *</label>
-                  <input
-                    type="text"
-                    required
-                    value={providerBusinessName}
-                    onChange={e => setProviderBusinessName(e.target.value)}
-                    placeholder="Ex: Climatização Silva & Filhos ou Eletricista Canaã"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Nome Profissional / Empresa de Serviços *</label>
+                    <input
+                      type="text"
+                      required
+                      value={providerBusinessName}
+                      onChange={e => setProviderBusinessName(e.target.value)}
+                      placeholder="Ex: Climatização Silva & Filhos ou Eletricista Canaã"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Especialidade / Serviço Principal *</label>
+                    <input
+                      type="text"
+                      required
+                      value={providerSpecialty}
+                      onChange={e => setProviderSpecialty(e.target.value)}
+                      placeholder="Ex: Instalação e limpeza de Split, Padrão Equatorial"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Especialidade / Categoria *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Categoria de Serviço *</label>
                     <select
                       value={providerCategoryId}
                       onChange={e => setProviderCategoryId(e.target.value)}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
                     >
-                      <option value="cat_serv_reformas">Climatização, Elétrica & Manutenção</option>
-                      <option value="cat_serv_obras">Construção Civil & Reformas</option>
-                      <option value="cat_serv_limpeza">Limpeza Residencial & Pós-obra</option>
-                      <option value="cat_serv_mecanica">Mecânica & Auto Elétrica</option>
-                      <option value="cat_serv_beleza">Beleza, Estética & Barbearia</option>
+                      {serviceCategories.map(cat => (
+                        <option key={cat.id} value={cat.id}>{cat.name}</option>
+                      ))}
                     </select>
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Estimativa de Preço / Hora (R$)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Valor Inicial / Visita (R$)</label>
                     <input
                       type="number"
                       step="5"
@@ -452,17 +460,31 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                   </div>
                 </div>
 
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Bairro Base de Atendimento em Canaã</label>
-                  <select
-                    value={providerNeighborhood}
-                    onChange={e => setProviderNeighborhood(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
-                  >
-                    {CANAA_NEIGHBORHOODS.map(b => (
-                      <option key={b} value={b}>Bairro {b}</option>
-                    ))}
-                  </select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">WhatsApp Profissional *</label>
+                    <input
+                      type="text"
+                      required
+                      value={providerWhatsapp}
+                      onChange={e => setProviderWhatsapp(e.target.value)}
+                      placeholder="(94) 99123-4567"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Bairro Base de Atendimento em Canaã</label>
+                    <select
+                      value={providerNeighborhood}
+                      onChange={e => setProviderNeighborhood(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
+                    >
+                      {CANAA_NEIGHBORHOODS.map(b => (
+                        <option key={b} value={b}>Bairro {b}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div>
@@ -478,50 +500,26 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
               </>
             )}
 
-            {/* TAB: COURIER FORM */}
-            {partnerType === 'courier' && (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Tipo de Veículo *</label>
-                    <select
-                      value={courierVehicleType}
-                      onChange={e => setCourierVehicleType(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
-                    >
-                      <option value="moto">Motocicleta (Recomendado)</option>
-                      <option value="bike">Bicicleta / Bike Elétrica</option>
-                      <option value="carro">Carro de Passeio</option>
-                      <option value="van">Fiorino / Utilitário</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Placa do Veículo (se aplicável)</label>
-                    <input
-                      type="text"
-                      value={courierPlate}
-                      onChange={e => setCourierPlate(e.target.value.toUpperCase())}
-                      placeholder="ABC-1234 ou ABC1D23"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 uppercase focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Bairro Preferencial de Espera / Partida</label>
-                  <select
-                    value={courierNeighborhood}
-                    onChange={e => setCourierNeighborhood(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
-                  >
-                    {CANAA_NEIGHBORHOODS.map(b => (
-                      <option key={b} value={b}>Bairro {b}</option>
-                    ))}
-                  </select>
-                </div>
-              </>
-            )}
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={acceptedTerms}
+                onChange={e => setAcceptedTerms(e.target.checked)}
+                className="mt-0.5 accent-amber-500"
+              />
+              <span className="text-[11px] leading-relaxed">
+                Li e concordo com os{' '}
+                <button type="button" onClick={() => onNavigate('terms')} className="underline font-bold text-slate-900 cursor-pointer">
+                  Termos de Uso
+                </button>,{' '}
+                <button type="button" onClick={() => onNavigate('privacy')} className="underline font-bold text-slate-900 cursor-pointer">
+                  Política de Privacidade (LGPD)
+                </button>{' '}e{' '}
+                <button type="button" onClick={() => onNavigate('fees')} className="underline font-bold text-slate-900 cursor-pointer">
+                  Regras de Comissões & Split
+                </button>.
+              </span>
+            </label>
 
             <button
               type="submit"
@@ -532,9 +530,7 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                 ? 'Processando Cadastro...'
                 : partnerType === 'store'
                 ? 'Concluir Cadastro da Minha Loja'
-                : partnerType === 'provider'
-                ? 'Concluir Cadastro de Prestador'
-                : 'Concluir Cadastro de Entregador'}
+                : 'Concluir Cadastro de Prestador'}
             </button>
           </form>
         </div>
