@@ -1,7 +1,8 @@
-import { ArrowLeft, CheckCircle2, Clock, Filter, MapPin, Search, Store as StoreIcon, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock, MapPin, Search, Store as StoreIcon, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { CategoryBubbleItem, CategoryBubbles } from '../components/CategoryBubbles';
 import { apiRequest, CANAA_NEIGHBORHOODS, formatBRL, STORE_CATEGORIES } from '../services/api';
+import { getStoreStatus } from '../utils/storeSchedule';
 import { Store } from '../worker/types';
 
 interface StoresPageProps {
@@ -21,6 +22,7 @@ export const StoresPage: React.FC<StoresPageProps> = ({
   const [neighborhood, setNeighborhood] = useState<string>(initialNeighborhood || '');
   const [search, setSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   // If initialCategory changes from parent, sync it
   useEffect(() => {
@@ -119,9 +121,8 @@ export const StoresPage: React.FC<StoresPageProps> = ({
         className="p-4 sm:p-5 rounded-2xl border shadow-xs space-y-3"
       >
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-[var(--theme-text-primary)] uppercase tracking-wider flex items-center gap-1.5">
-            <span style={{ backgroundColor: 'var(--theme-accent)' }} className="w-2 h-2 rounded-full animate-pulse" />
-            Categorias • Toque para filtrar lojas
+          <span className="text-xs font-bold text-[var(--theme-text-primary)] uppercase tracking-wider">
+            Categorias · Toque para filtrar lojas
           </span>
           {selectedCategory && (
             <button
@@ -217,11 +218,25 @@ export const StoresPage: React.FC<StoresPageProps> = ({
 
       {/* Stores Grid */}
       {isLoading ? (
-        <div className="py-20 flex justify-center text-[var(--theme-text-secondary)] text-sm">
-          <div
-            style={{ borderColor: 'var(--theme-primary)', borderTopColor: 'transparent' }}
-            className="w-8 h-8 border-3 rounded-full animate-spin"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          {[1, 2, 3, 4, 5, 6].map(i => (
+            <div
+              key={i}
+              style={{
+                backgroundColor: 'var(--theme-card-bg)',
+                borderColor: 'var(--theme-card-border)'
+              }}
+              className="rounded-2xl border overflow-hidden"
+            >
+              <div className="h-40 bg-slate-200/70 animate-pulse" />
+              <div className="p-5 space-y-3">
+                <div className="h-3.5 w-24 rounded bg-slate-200/70 animate-pulse" />
+                <div className="h-5 w-44 rounded bg-slate-200/70 animate-pulse" />
+                <div className="h-3 w-full rounded bg-slate-200/60 animate-pulse" />
+                <div className="h-9 w-full rounded-xl bg-slate-200/70 animate-pulse" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : stores.length === 0 ? (
         <div
@@ -237,71 +252,108 @@ export const StoresPage: React.FC<StoresPageProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {stores.map(store => (
-            <div
-              key={store.id}
-              style={{
-                backgroundColor: 'var(--theme-card-bg)',
-                borderColor: 'var(--theme-card-border)'
-              }}
-              className="rounded-2xl border overflow-hidden shadow-xs hover:shadow-lg transition flex flex-col justify-between group"
-            >
-              <div className="relative h-40 bg-slate-100 overflow-hidden">
-                <img
-                  src={store.banner_url || 'https://images.unsplash.com/photo-1504307651254-35680f356dfd?w=800&h=300&fit=crop&q=80'}
-                  alt={store.name}
-                  className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                />
-                <div className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-slate-900/80 backdrop-blur-xs text-white text-[10px] font-bold flex items-center gap-1">
-                  <Clock style={{ color: 'var(--theme-badge-open)' }} className="w-3 h-3" />
-                  <span>{store.delivery_time_min || '30-50 min'}</span>
-                </div>
-              </div>
-
-              <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
-                <div>
-                  <div className="flex items-start gap-3">
+          {stores.map(store => {
+            const status = getStoreStatus(store);
+            return (
+              <div
+                key={store.id}
+                style={{
+                  backgroundColor: 'var(--theme-card-bg)',
+                  borderColor: 'var(--theme-card-border)'
+                }}
+                className="rounded-2xl border overflow-hidden shadow-xs hover:shadow-md hover:-translate-y-0.5 transition duration-200 flex flex-col justify-between group"
+              >
+                <div
+                  onClick={() => onNavigate('store-detail', store.slug)}
+                  className="relative h-40 bg-slate-100 overflow-hidden cursor-pointer"
+                >
+                  {!brokenImages[`banner_${store.id}`] && store.banner_url ? (
                     <img
-                      src={store.logo_url || 'https://images.unsplash.com/photo-1581783342308-f792dbdd27c5?w=100&h=100&fit=crop&q=80'}
+                      src={store.banner_url}
                       alt={store.name}
-                      className="w-12 h-12 rounded-xl object-cover border-2 border-white shadow -mt-8 shrink-0 bg-white"
+                      referrerPolicy="no-referrer"
+                      onError={() => setBrokenImages(prev => ({ ...prev, [`banner_${store.id}`]: true }))}
+                      className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                     />
-                    <div className="flex-1">
-                      <span style={{ color: 'var(--theme-primary)' }} className="text-[10px] font-bold uppercase tracking-wider">{store.category}</span>
-                      <h3 className="font-bold text-base text-[var(--theme-text-primary)] group-hover:text-[var(--theme-primary)] transition leading-snug">
-                        {store.name}
-                      </h3>
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-slate-200 to-slate-100 text-slate-400">
+                      <StoreIcon className="w-9 h-9 opacity-60" />
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
+                  <div
+                    style={status.isOpen ? { backgroundColor: 'var(--theme-badge-open)' } : undefined}
+                    className={`absolute top-3 left-3 px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-xs ${
+                      status.isOpen ? 'text-white' : 'bg-slate-900/85 text-slate-200'
+                    }`}
+                  >
+                    {status.isOpen ? 'Aberto agora' : status.statusText}
+                  </div>
+                  <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-semibold flex items-center gap-1 tabular-nums">
+                    <Clock className="w-3 h-3 opacity-80" />
+                    <span>{store.delivery_time_min || '30-50 min'}</span>
+                  </div>
+                </div>
+
+                <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                  <div>
+                    <div className="flex items-start gap-3">
+                      {!brokenImages[`logo_${store.id}`] && store.logo_url ? (
+                        <img
+                          src={store.logo_url}
+                          alt={store.name}
+                          referrerPolicy="no-referrer"
+                          onError={() => setBrokenImages(prev => ({ ...prev, [`logo_${store.id}`]: true }))}
+                          className="w-12 h-12 rounded-xl object-cover border-2 border-white shadow-sm -mt-8 shrink-0 bg-white relative z-10"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-xl border-2 border-white shadow-sm -mt-8 shrink-0 bg-slate-100 text-slate-500 flex items-center justify-center relative z-10">
+                          <StoreIcon className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <span style={{ color: 'var(--theme-primary)' }} className="text-[11px] font-semibold uppercase tracking-wider block truncate">
+                          {store.category}
+                        </span>
+                        <h3
+                          onClick={() => onNavigate('store-detail', store.slug)}
+                          className="font-bold text-base text-[var(--theme-text-primary)] group-hover:text-[var(--theme-primary)] transition leading-snug truncate cursor-pointer"
+                        >
+                          {store.name}
+                        </h3>
+                      </div>
+                    </div>
+
+                    <p className="mt-2.5 text-xs text-[var(--theme-text-secondary)] line-clamp-2 leading-relaxed">
+                      {store.description}
+                    </p>
+                  </div>
+
+                  <div style={{ borderColor: 'var(--theme-card-border)' }} className="pt-3 border-t flex items-center justify-between text-xs text-[var(--theme-text-secondary)]">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <MapPin className="w-3.5 h-3.5 opacity-70 shrink-0" />
+                      <span className="truncate">{store.neighborhood}</span>
+                    </div>
+                    <div className="font-semibold text-[var(--theme-text-primary)] tabular-nums shrink-0">
+                      Entrega: {store.delivery_fee_base > 0 ? formatBRL(store.delivery_fee_base) : 'Grátis'}
                     </div>
                   </div>
 
-                  <p className="mt-2 text-xs text-[var(--theme-text-secondary)] line-clamp-2 leading-relaxed">
-                    {store.description}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('store-detail', store.slug)}
+                    style={{
+                      backgroundColor: 'var(--theme-primary)',
+                      color: 'var(--theme-primary-text)'
+                    }}
+                    className="w-full py-2.5 rounded-xl hover:brightness-110 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    Ver Loja e Catálogo
+                  </button>
                 </div>
-
-                <div style={{ borderColor: 'var(--theme-card-border)' }} className="pt-3 border-t flex items-center justify-between text-xs text-[var(--theme-text-secondary)]">
-                  <div className="flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 opacity-70" />
-                    <span>Bairro {store.neighborhood}</span>
-                  </div>
-                  <div className="font-semibold text-[var(--theme-text-primary)]">
-                    Taxa: {store.delivery_fee_base > 0 ? formatBRL(store.delivery_fee_base) : 'Grátis'}
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => onNavigate('store-detail', store.slug)}
-                  style={{
-                    backgroundColor: 'var(--theme-primary)',
-                    color: 'var(--theme-primary-text)'
-                  }}
-                  className="w-full py-2.5 rounded-xl hover:brightness-110 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  Ver Loja e Catálogo
-                </button>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

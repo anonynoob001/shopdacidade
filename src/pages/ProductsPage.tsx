@@ -1,5 +1,5 @@
 // Shop Carajás - Products Catalog Page
-import { ArrowLeft, Filter, Plus, Search, ShoppingBag, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, Check, Plus, Search, ShoppingBag } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { useCart } from '../context/CartContext';
 import { apiRequest, formatBRL } from '../services/api';
@@ -20,6 +20,16 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ initialCategory, onN
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [addedProductId, setAddedProductId] = useState<string | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
+  const handleAdd = (product: Product) => {
+    addItem(product, 1);
+    setAddedProductId(product.id);
+    setTimeout(() => {
+      setAddedProductId(prev => (prev === product.id ? null : prev));
+    }, 1500);
+  };
 
   useEffect(() => {
     async function loadData() {
@@ -161,11 +171,25 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ initialCategory, onN
 
       {/* Product List */}
       {isLoading ? (
-        <div className="py-20 flex justify-center text-[var(--theme-text-secondary)]">
-          <div
-            style={{ borderColor: 'var(--theme-primary)', borderTopColor: 'transparent' }}
-            className="w-8 h-8 border-3 rounded-full animate-spin"
-          />
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
+          {[1, 2, 3, 4, 5, 6, 7, 8].map(i => (
+            <div
+              key={i}
+              style={{
+                backgroundColor: 'var(--theme-card-bg)',
+                borderColor: 'var(--theme-card-border)'
+              }}
+              className="rounded-2xl border overflow-hidden"
+            >
+              <div className="aspect-square bg-slate-200/70 animate-pulse" />
+              <div className="p-4 space-y-2.5">
+                <div className="h-3 w-20 rounded bg-slate-200/70 animate-pulse" />
+                <div className="h-4 w-full rounded bg-slate-200/70 animate-pulse" />
+                <div className="h-5 w-24 rounded bg-slate-200/70 animate-pulse" />
+                <div className="h-8 w-full rounded-xl bg-slate-200/70 animate-pulse" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : products.length === 0 ? (
         <div
@@ -182,7 +206,15 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ initialCategory, onN
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
           {products.map(product => {
-            const hasPromo = product.promotional_price && product.promotional_price > 0 && product.promotional_price < product.price;
+            const hasPromo =
+              Boolean(product.promotional_price) &&
+              Number(product.promotional_price) > 0 &&
+              Number(product.promotional_price) < Number(product.price);
+            const discountPct = hasPromo
+              ? Math.round(((product.price - Number(product.promotional_price)) / product.price) * 100)
+              : 0;
+            const isJustAdded = addedProductId === product.id;
+
             return (
               <div
                 key={product.id}
@@ -190,23 +222,35 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ initialCategory, onN
                   backgroundColor: 'var(--theme-card-bg)',
                   borderColor: 'var(--theme-card-border)'
                 }}
-                className="rounded-2xl border overflow-hidden shadow-xs hover:shadow-md transition flex flex-col justify-between"
+                className="rounded-2xl border overflow-hidden shadow-xs hover:shadow-md hover:-translate-y-0.5 transition duration-200 flex flex-col justify-between group"
               >
-                <div className="relative aspect-square bg-slate-50 overflow-hidden">
-                  <img
-                    src={product.image_url}
-                    alt={product.name}
-                    className="w-full h-full object-cover hover:scale-105 transition duration-500"
-                  />
-                  {hasPromo && (
+                <div
+                  onClick={() => onNavigate('store-detail', product.store_slug)}
+                  className="relative aspect-square bg-slate-100 overflow-hidden cursor-pointer"
+                >
+                  {!brokenImages[product.id] && product.image_url ? (
+                    <img
+                      src={product.image_url}
+                      alt={product.name}
+                      referrerPolicy="no-referrer"
+                      onError={() => setBrokenImages(prev => ({ ...prev, [product.id]: true }))}
+                      className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-slate-100 text-slate-400">
+                      <ShoppingBag className="w-8 h-8 mb-1 opacity-60" />
+                      <span className="text-[11px] font-medium line-clamp-2">{product.name}</span>
+                    </div>
+                  )}
+                  {hasPromo && discountPct > 0 && (
                     <span
                       style={{
                         backgroundColor: 'var(--theme-accent)',
                         color: 'var(--theme-accent-text)'
                       }}
-                      className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider shadow"
+                      className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide shadow-xs tabular-nums"
                     >
-                      Oferta
+                      -{discountPct}%
                     </span>
                   )}
                   {product.stock_quantity <= 0 && (
@@ -222,46 +266,67 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ initialCategory, onN
                 <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
                   <div>
                     <button
+                      type="button"
                       onClick={() => onNavigate('store-detail', product.store_slug)}
-                      style={{ color: 'var(--theme-primary)' }}
-                      className="text-[10px] font-semibold hover:underline uppercase tracking-wider block text-left cursor-pointer"
+                      style={{ color: 'var(--theme-text-secondary)' }}
+                      className="text-[11px] font-medium hover:underline truncate block w-full text-left cursor-pointer"
                     >
                       {product.store_name}
                     </button>
-                    <h3 className="font-bold text-xs sm:text-sm text-[var(--theme-text-primary)] line-clamp-2 mt-0.5 leading-snug">
+                    <h3
+                      onClick={() => onNavigate('store-detail', product.store_slug)}
+                      className="font-semibold text-xs sm:text-sm text-[var(--theme-text-primary)] line-clamp-2 mt-0.5 leading-snug cursor-pointer hover:text-[var(--theme-primary)] transition"
+                    >
                       {product.name}
                     </h3>
                   </div>
 
-                  <div className="space-y-3">
+                  <div className="space-y-2.5">
                     <div>
                       {hasPromo ? (
-                        <div className="flex items-baseline gap-1.5">
-                          <span style={{ color: 'var(--theme-accent)' }} className="text-base sm:text-lg font-black">
+                        <div className="flex items-baseline gap-1.5 flex-wrap">
+                          <span style={{ color: 'var(--theme-accent)' }} className="text-base sm:text-lg font-extrabold tabular-nums">
                             {formatBRL(product.promotional_price)}
                           </span>
-                          <span className="text-xs text-[var(--theme-text-secondary)] opacity-70 line-through">
+                          <span className="text-xs text-[var(--theme-text-secondary)] opacity-70 line-through tabular-nums">
                             {formatBRL(product.price)}
                           </span>
                         </div>
                       ) : (
-                        <span style={{ color: 'var(--theme-text-primary)' }} className="text-base sm:text-lg font-black">
+                        <span style={{ color: 'var(--theme-text-primary)' }} className="text-base sm:text-lg font-extrabold tabular-nums">
                           {formatBRL(product.price)}
                         </span>
                       )}
                     </div>
 
                     <button
-                      onClick={() => addItem(product, 1)}
+                      type="button"
+                      onClick={() => handleAdd(product)}
                       disabled={product.stock_quantity <= 0}
-                      style={{
-                        backgroundColor: 'var(--theme-primary)',
-                        color: 'var(--theme-primary-text)'
-                      }}
+                      style={
+                        isJustAdded
+                          ? {
+                              backgroundColor: 'var(--theme-badge-open)',
+                              color: '#FFFFFF'
+                            }
+                          : {
+                              backgroundColor: 'var(--theme-primary)',
+                              color: 'var(--theme-primary-text)'
+                            }
+                      }
                       className="w-full py-2 rounded-xl hover:brightness-110 disabled:opacity-45 text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shadow-xs"
                     >
-                      <Plus className="w-4 h-4" />
-                      Adicionar
+                      {isJustAdded ? (
+                        <>
+                          <Check className="w-4 h-4" />
+                          Adicionado
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-4 h-4" />
+                          Adicionar
+                        </>
+                      )}
                     </button>
                   </div>
                 </div>
