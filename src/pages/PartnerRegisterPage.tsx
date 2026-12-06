@@ -1,14 +1,24 @@
-// Shop da Cidade - Partner Registration (Lojistas & Prestadores de Serviços)
+// Shop da Cidade - Partner Registration (HttpOnly Cookie Session, CAPTCHA, CPF/CNPJ, Strong Password & LGPD)
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  RefreshCw,
+  ShieldCheck,
   Store,
   UserCheck,
   Wrench
 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, CANAA_NEIGHBORHOODS, STORE_CATEGORIES } from '../services/api';
+import {
+  isValidCpfOrCnpjClient,
+  isValidPhoneBRClient,
+  maskCpfCnpjInput,
+  maskPhoneBRInput,
+  validatePasswordStrengthClient
+} from '../utils/validators';
 
 interface PartnerRegisterPageProps {
   onNavigate: (view: string, param?: string) => void;
@@ -30,7 +40,7 @@ const DEFAULT_SERVICE_CATEGORIES: ServiceCategoryOption[] = [
 ];
 
 export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavigate }) => {
-  const { user, login, refreshUser } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [partnerType, setPartnerType] = useState<'store' | 'provider'>('store');
   const [serviceCategories, setServiceCategories] = useState<ServiceCategoryOption[]>(DEFAULT_SERVICE_CATEGORIES);
 
@@ -38,7 +48,15 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
   const [name, setName] = useState(user?.name || '');
   const [email, setEmail] = useState(user?.email || '');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [phone, setPhone] = useState(user?.phone || '');
+  const [cpfCnpj, setCpfCnpj] = useState(user?.cpf_cnpj || '');
+
+  // CAPTCHA
+  const [captchaId, setCaptchaId] = useState('');
+  const [captchaQuestion, setCaptchaQuestion] = useState('');
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [loadingCaptcha, setLoadingCaptcha] = useState(false);
 
   // Store fields
   const [storeName, setStoreName] = useState('');
@@ -59,9 +77,23 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
-  const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [registeredRole, setRegisteredRole] = useState<'lojista' | 'prestador'>('lojista');
   const [error, setError] = useState<string | null>(null);
+
+  const loadCaptcha = useCallback(async () => {
+    setLoadingCaptcha(true);
+    try {
+      const res = await apiRequest<{ captcha_id: string; question: string }>('/api/auth/captcha');
+      setCaptchaId(res.captcha_id);
+      setCaptchaQuestion(res.question);
+      setCaptchaAnswer('');
+    } catch {
+      setCaptchaQuestion('Desafio indisponível no momento');
+    } finally {
+      setLoadingCaptcha(false);
+    }
+  }, []);
 
   useEffect(() => {
     apiRequest<{ serviceCategories?: ServiceCategoryOption[] }>('/api/public/initial-data')
@@ -74,71 +106,94 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
         }
       })
       .catch(() => {});
-  }, []);
+    if (!user) {
+      loadCaptcha();
+    }
+  }, [user, loadCaptcha]);
+
+  const pwdValidation = validatePasswordStrengthClient(password);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!acceptedTerms) {
-      setError('Você precisa aceitar os Termos de Uso, Política de Privacidade e Regras de Comissões.');
+      setError('Você precisa marcar o aceite dos Termos de Uso, Política de Privacidade (LGPD) e Regras de Comissões.');
       return;
     }
-    setIsSubmitting(true);
 
+    const activeWhatsapp = partnerType === 'store' ? storeWhatsapp : providerWhatsapp;
+    if (!isValidPhoneBRClient(activeWhatsapp || phone)) {
+      setError('Informe um telefone/WhatsApp brasileiro válido com DDD.');
+      return;
+    }
+
+    setIsSubmitting(true);
     try {
       if (!user) {
-        // Direct unified registration: user + partner profile in one single call
-        if (!password || password.length < 6) {
-          throw new Error('A senha deve ter no mínimo 6 caracteres.');
+        if (!name.trim() || name.trim().length < 3) {
+          throw new Error('Informe seu nome completo (mínimo 3 caracteres).');
+        }
+        if (!isValidPhoneBRClient(phone)) {
+          throw new Error('Informe um celular/WhatsApp pessoal válido com DDD.');
+        }
+        if (!isValidCpfOrCnpjClient(cpfCnpj)) {
+          throw new Error('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para cadastrar seu negócio.');
+        }
+        if (!pwdValidation.valid) {
+          throw new Error(pwdValidation.error || 'Senha não atende aos requisitos mínimos.');
+        }
+        if (password !== confirmPassword) {
+          throw new Error('A senha e a confirmação de senha devem ser idênticas.');
+        }
+        if (!captchaId || !captchaAnswer.trim()) {
+          throw new Error('Responda ao desafio de verificação humana.');
         }
 
         const role: 'lojista' | 'prestador' = partnerType === 'store' ? 'lojista' : 'prestador';
         const payload: any = {
-          name,
-          email,
+          name: name.trim(),
+          email: email.trim(),
           password,
-          phone: phone || (partnerType === 'store' ? storeWhatsapp : providerWhatsapp),
-          role
+          confirm_password: confirmPassword,
+          phone,
+          cpf_cnpj: cpfCnpj,
+          role,
+          terms_accepted: true,
+          captcha_id: captchaId,
+          captcha_answer: captchaAnswer.trim()
         };
 
         if (partnerType === 'store') {
-          payload.store_name = storeName || name;
+          payload.store_name = storeName.trim();
           payload.category = storeCategory;
           payload.neighborhood = storeNeighborhood;
           payload.whatsapp = storeWhatsapp || phone;
           payload.description = storeDesc;
           payload.delivery_fee_base = parseFloat(storeDeliveryFee) || 7.0;
         } else {
-          payload.business_name = providerBusinessName || name;
+          payload.business_name = providerBusinessName.trim();
           payload.category_id = providerCategoryId;
-          payload.specialty = providerSpecialty.trim() || providerBusinessName || name;
+          payload.specialty = providerSpecialty.trim() || providerBusinessName.trim();
           payload.starting_price = parseFloat(providerHourlyRate) || 80.0;
           payload.description = providerDesc;
           payload.neighborhood = providerNeighborhood;
           payload.whatsapp = providerWhatsapp || phone;
         }
 
-        const registerRes = await apiRequest<{ token: string; user: any }>('/api/auth/register', {
+        await apiRequest<{ success: boolean; user: any }>('/api/auth/register', {
           method: 'POST',
           body: JSON.stringify(payload)
         });
 
-        if (registerRes.token) {
-          localStorage.setItem('shop_carajas_token', registerRes.token);
-          await refreshUser();
-        } else if (registerRes.user) {
-          await login(email, password);
-        }
-
+        await refreshUser();
         setRegisteredRole(role);
         setSuccess(true);
       } else {
-        // User already logged in, create the specific partner profile
         if (partnerType === 'store') {
           await apiRequest('/api/merchant/store', {
             method: 'POST',
             body: JSON.stringify({
-              name: storeName || user.name,
+              name: storeName.trim() || user.name,
               category: storeCategory,
               neighborhood: storeNeighborhood,
               phone: phone || user.phone,
@@ -152,9 +207,9 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
           await apiRequest('/api/services/providers/register', {
             method: 'POST',
             body: JSON.stringify({
-              business_name: providerBusinessName || user.name,
+              business_name: providerBusinessName.trim() || user.name,
               category_id: providerCategoryId,
-              specialty: providerSpecialty.trim() || providerBusinessName || user.name,
+              specialty: providerSpecialty.trim() || providerBusinessName.trim() || user.name,
               starting_price: parseFloat(providerHourlyRate) || 80.0,
               description: providerDesc,
               neighborhood: providerNeighborhood,
@@ -169,8 +224,8 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
         setSuccess(true);
       }
     } catch (err: any) {
-      console.error('Registration error:', err);
       setError(err?.message || 'Falha ao processar cadastro. Tente novamente.');
+      if (!user) loadCaptcha();
     } finally {
       setIsSubmitting(false);
     }
@@ -179,6 +234,7 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
   return (
     <div className="max-w-3xl mx-auto px-4 py-8 space-y-6">
       <button
+        type="button"
         onClick={() => onNavigate('home')}
         className="text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1 cursor-pointer transition"
       >
@@ -191,30 +247,33 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
             <CheckCircle2 className="w-8 h-8" />
           </div>
           <h2 className="text-2xl font-black text-slate-900 tracking-tight">Cadastro Concluído com Sucesso!</h2>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
-            {registeredRole === 'lojista' && 'Sua loja já foi criada no Shop da Cidade! Você pode personalizar cores, logotipo, cadastrar produtos e ativar entregas integradas (Vai na Bag, entrega própria ou retirada).'}
-            {registeredRole === 'prestador' && 'Seu perfil profissional de prestador de serviços foi criado com sucesso! Você já pode receber pedidos de orçamento e agendamentos em Canaã.'}
+          <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+            {registeredRole === 'lojista' && 'Sua loja já foi criada no Shop da Cidade! Ao acessar o painel, configure sua autenticação em duas etapas (2FA) obrigatória para liberar produtos, personalização e pedidos.'}
+            {registeredRole === 'prestador' && 'Seu perfil profissional foi criado! Ao acessar seu painel, ative a autenticação em duas etapas (2FA) obrigatória para receber orçamentos e agendamentos em Canaã.'}
           </p>
           <div className="pt-2 flex flex-col sm:flex-row justify-center gap-3">
             {registeredRole === 'lojista' && (
               <button
+                type="button"
                 onClick={() => onNavigate('merchant')}
-                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-md transition"
+                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-md transition cursor-pointer"
               >
                 Acessar Painel do Lojista
               </button>
             )}
             {registeredRole === 'prestador' && (
               <button
+                type="button"
                 onClick={() => onNavigate('provider')}
-                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-md transition"
+                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-md transition cursor-pointer"
               >
                 Acessar Painel de Prestador
               </button>
             )}
             <button
+              type="button"
               onClick={() => onNavigate('home')}
-              className="px-6 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs"
+              className="px-6 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
             >
               Ir para a Página Inicial
             </button>
@@ -228,11 +287,10 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
               Cadastre seu Negócio no Shop da Cidade
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 mt-1">
-              Conecte seu comércio ou serviço a milhares de moradores de Canaã dos Carajás - PA.
+              Conecte seu comércio ou serviço a moradores de Canaã dos Carajás - PA com segurança e 2FA obrigatório.
             </p>
           </div>
 
-          {/* Type Switcher */}
           <div className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-2xl">
             <button
               type="button"
@@ -267,16 +325,15 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
           )}
 
           <form onSubmit={handleSubmit} className="space-y-5 text-xs">
-            {/* If not logged in, collect user credentials */}
             {!user && (
               <div className="p-4 bg-amber-50/60 rounded-2xl border border-amber-200/80 space-y-3">
                 <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
                   <UserCheck className="w-4 h-4 text-amber-600" />
-                  <span>Dados de Acesso (Criação de Conta)</span>
+                  <span>Dados de Acesso e Responsável Legal</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Seu Nome Completo *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Nome Completo *</label>
                     <input
                       type="text"
                       required
@@ -287,24 +344,24 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                     />
                   </div>
                   <div>
+                    <label className="block font-bold text-slate-700 mb-1">CPF ou CNPJ do Responsável *</label>
+                    <input
+                      type="text"
+                      required
+                      value={cpfCnpj}
+                      onChange={e => setCpfCnpj(maskCpfCnpjInput(e.target.value))}
+                      placeholder="000.000.000-00 ou 00.000.000/0001-00"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
                     <label className="block font-bold text-slate-700 mb-1">Seu E-mail *</label>
                     <input
                       type="email"
                       required
                       value={email}
                       onChange={e => setEmail(e.target.value)}
-                      placeholder="seuemail@exemplo.com"
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Senha de Acesso (mín. 6 dígitos) *</label>
-                    <input
-                      type="password"
-                      required
-                      value={password}
-                      onChange={e => setPassword(e.target.value)}
-                      placeholder="Crie sua senha segura"
+                      placeholder="seunome@email.com"
                       className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
                     />
                   </div>
@@ -314,16 +371,53 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                       type="text"
                       required
                       value={phone}
-                      onChange={e => setPhone(e.target.value)}
-                      placeholder="(94) 99123-4567"
+                      onChange={e => setPhone(maskPhoneBRInput(e.target.value))}
+                      placeholder="(94) 99999-9999"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Senha Forte (mín. 10 caracteres) *</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={10}
+                      value={password}
+                      onChange={e => setPassword(e.target.value)}
+                      placeholder="Maiúscula, minúscula e número"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Confirmar Senha *</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={10}
+                      value={confirmPassword}
+                      onChange={e => setConfirmPassword(e.target.value)}
+                      placeholder="Repita a senha"
                       className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
                     />
                   </div>
                 </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[10px]">
+                  {[
+                    { ok: pwdValidation.checks.length, label: '10+ caracteres' },
+                    { ok: pwdValidation.checks.upper, label: '1 maiúscula' },
+                    { ok: pwdValidation.checks.lower, label: '1 minúscula' },
+                    { ok: pwdValidation.checks.number, label: '1 número' }
+                  ].map(item => (
+                    <div key={item.label} className={`flex items-center gap-1 font-semibold ${item.ok ? 'text-emerald-700' : 'text-slate-400'}`}>
+                      <Check className="w-3 h-3 shrink-0" />
+                      <span>{item.label}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
-            {/* TAB: STORE FORM */}
             {partnerType === 'store' && (
               <>
                 <div>
@@ -373,8 +467,8 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                       type="text"
                       required
                       value={storeWhatsapp}
-                      onChange={e => setStoreWhatsapp(e.target.value)}
-                      placeholder="(94) 99123-4567"
+                      onChange={e => setStoreWhatsapp(maskPhoneBRInput(e.target.value))}
+                      placeholder="(94) 99999-9999"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
                     />
                   </div>
@@ -404,18 +498,17 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
               </>
             )}
 
-            {/* TAB: PROVIDER FORM */}
             {partnerType === 'provider' && (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Nome Profissional / Empresa de Serviços *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Nome Profissional / Empresa *</label>
                     <input
                       type="text"
                       required
                       value={providerBusinessName}
                       onChange={e => setProviderBusinessName(e.target.value)}
-                      placeholder="Ex: Climatização Silva & Filhos ou Eletricista Canaã"
+                      placeholder="Ex: Climatização Silva & Filhos"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
                     />
                   </div>
@@ -427,7 +520,7 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                       required
                       value={providerSpecialty}
                       onChange={e => setProviderSpecialty(e.target.value)}
-                      placeholder="Ex: Instalação e limpeza de Split, Padrão Equatorial"
+                      placeholder="Ex: Instalação e limpeza de Split"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
                     />
                   </div>
@@ -467,14 +560,14 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                       type="text"
                       required
                       value={providerWhatsapp}
-                      onChange={e => setProviderWhatsapp(e.target.value)}
-                      placeholder="(94) 99123-4567"
+                      onChange={e => setProviderWhatsapp(maskPhoneBRInput(e.target.value))}
+                      placeholder="(94) 99999-9999"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Bairro Base de Atendimento em Canaã</label>
+                    <label className="block font-bold text-slate-700 mb-1">Bairro Base de Atendimento</label>
                     <select
                       value={providerNeighborhood}
                       onChange={e => setProviderNeighborhood(e.target.value)}
@@ -488,24 +581,52 @@ export const PartnerRegisterPage: React.FC<PartnerRegisterPageProps> = ({ onNavi
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Descrição dos Serviços e Experiência</label>
+                  <label className="block font-bold text-slate-700 mb-1">Descrição dos Serviços</label>
                   <textarea
                     rows={3}
                     value={providerDesc}
                     onChange={e => setProviderDesc(e.target.value)}
-                    placeholder="Descreva seus diferenciais, garantia de serviço e anos de atuação..."
+                    placeholder="Descreva seus diferenciais e garantia de serviço..."
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-amber-500"
                   />
                 </div>
               </>
             )}
 
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 cursor-pointer">
+            {!user && (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-blue-600" />
+                    Verificação Anti-Robô: <span className="text-blue-700">{captchaQuestion || 'Carregando...'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={loadCaptcha}
+                    disabled={loadingCaptcha}
+                    className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingCaptcha ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  inputMode="numeric"
+                  value={captchaAnswer}
+                  onChange={e => setCaptchaAnswer(e.target.value.replace(/[^\d-]/g, ''))}
+                  placeholder="Digite o resultado da soma"
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-slate-900 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            )}
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={acceptedTerms}
                 onChange={e => setAcceptedTerms(e.target.checked)}
-                className="mt-0.5 accent-amber-500"
+                className="mt-0.5 accent-amber-500 cursor-pointer"
               />
               <span className="text-[11px] leading-relaxed">
                 Li e concordo com os{' '}

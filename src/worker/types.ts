@@ -7,9 +7,14 @@ export interface User {
   name: string;
   email: string;
   phone?: string;
+  cpf_cnpj?: string;
   role: UserRole;
   is_active: number;
+  email_verified?: number | boolean;
   two_factor_enabled?: number | boolean;
+  terms_accepted_at?: string;
+  terms_version?: string;
+  privacy_version?: string;
   created_at: string;
   updated_at: string;
 }
@@ -64,6 +69,8 @@ export interface Store {
   instagram?: string;
   neighborhood_fees_json?: string;
   asaas_wallet_id?: string;
+  has_contact?: boolean;
+  contact_requires_login?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -104,6 +111,7 @@ export interface Order {
   payment_method: 'pix' | 'delivery_cash' | 'delivery_card' | 'credit_card';
   payment_status: 'pending' | 'confirmed' | 'failed' | 'refunded';
   asaas_charge_id?: string;
+  asaas_invoice_url?: string;
   pix_code?: string;
   pix_qr_base64?: string;
   total_items: number;
@@ -111,6 +119,7 @@ export interface Order {
   total_discount: number;
   total_amount: number;
   notes?: string;
+  access_token_expires_at?: string;
   created_at: string;
   updated_at: string;
   sub_orders?: SubOrder[];

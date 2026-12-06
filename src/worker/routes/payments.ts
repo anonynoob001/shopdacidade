@@ -1,21 +1,25 @@
-// Shop da Cidade - Payment Routes (Asaas Integration, Pix, Card, Commissions & Webhooks)
+// Shop da Cidade - Payment Routes (2FA-Protected Admin Config, Hosted Card Checkout, Hardened Webhook)
 import { DatabaseAdapter } from '../db';
+import { ApiRequest, requireVerifiedStaff2FA } from '../router';
 import { AsaasService, AsaasSplitRule, getAsaasConfig } from '../services/asaas';
 import { constantTimeEqual, encryptSecret, isMaskedPlaceholder, maskSecret } from '../services/secrets';
+import { ORDER_COOKIE_PREFIX } from '../utils/httpSecurity';
+import { isValidCpfOrCnpj, normalizeDigits } from '../utils/security';
 import { activateSubscriptionRecord } from './subscriptions';
-import { User } from '../types';
 
-export async function handlePaymentsRoutes(
-  req: { method: string; path: string; query?: Record<string, string>; body?: any; headers: any; user?: User | null },
-  db: DatabaseAdapter
-) {
+export async function handlePaymentsRoutes(req: ApiRequest, db: DatabaseAdapter) {
   const { method, path, body, headers, user } = req;
 
-  // 1. GET /api/payments/config - Admin-only payment configuration status (never returns plain API key)
+  // 1. GET /api/payments/config (Admin + 2FA only)
   if (method === 'GET' && path === '/api/payments/config') {
-    if (!user || (user.role !== 'admin' && user.role !== 'superadmin')) {
-      return { status: 403, data: { error: 'Acesso restrito ao Painel Central da Administração.' } };
+    const check = requireVerifiedStaff2FA(user, ['admin', 'superadmin']);
+    if (!check.ok) {
+      if (!user || (user.role !== 'admin' && user.role !== 'superadmin')) {
+        return { status: 403, data: { error: 'Acesso restrito ao Painel Central da Administração.' } };
+      }
+      return check.response;
     }
+
     const config = await getAsaasConfig(db);
     return {
       status: 200,
@@ -32,11 +36,10 @@ export async function handlePaymentsRoutes(
     };
   }
 
-  // 2. POST /api/payments/config - Super Admin updates Asaas settings (encrypts API key & webhook token)
+  // 2. POST /api/payments/config (Admin + 2FA only)
   if (method === 'POST' && path === '/api/payments/config') {
-    if (!user || (user.role !== 'admin' && user.role !== 'superadmin')) {
-      return { status: 403, data: { error: 'Acesso restrito ao Super Admin.' } };
-    }
+    const check = requireVerifiedStaff2FA(user, ['admin', 'superadmin']);
+    if (!check.ok) return check.response;
 
     const { apiKey, environment = 'sandbox', webhookToken, defaultCommissionPercent } = body || {};
 
@@ -48,7 +51,10 @@ export async function handlePaymentsRoutes(
       }
     }
     if (environment !== undefined) {
-      await db.prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('asaas_environment', ?, CURRENT_TIMESTAMP)").bind(environment === 'production' ? 'production' : 'sandbox').run();
+      await db
+        .prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('asaas_environment', ?, CURRENT_TIMESTAMP)")
+        .bind(environment === 'production' ? 'production' : 'sandbox')
+        .run();
     }
     if (typeof webhookToken === 'string') {
       const cleanWebhook = webhookToken.trim();
@@ -58,7 +64,10 @@ export async function handlePaymentsRoutes(
       }
     }
     if (defaultCommissionPercent !== undefined && !Number.isNaN(Number(defaultCommissionPercent))) {
-      await db.prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('default_commission_rate', ?, CURRENT_TIMESTAMP)").bind(String(defaultCommissionPercent)).run();
+      await db
+        .prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('default_commission_rate', ?, CURRENT_TIMESTAMP)")
+        .bind(String(Math.max(0, Number(defaultCommissionPercent))))
+        .run();
     }
 
     const refreshed = await getAsaasConfig(db);
@@ -75,17 +84,24 @@ export async function handlePaymentsRoutes(
     };
   }
 
-  // Helper to compute Asaas split rules from sub-orders + store wallet IDs
   const computeOrderSplitRules = async (orderId: string): Promise<AsaasSplitRule[]> => {
-    const subOrders = await db.prepare(`
-      SELECT so.store_net_amount, so.delivery_fee, s.name as store_name, s.asaas_wallet_id
-      FROM sub_orders so
-      JOIN stores s ON s.id = so.store_id
-      WHERE so.order_id = ?
-    `).bind(orderId).all<any>();
+    const splitSetting = await db.prepare("SELECT value FROM platform_settings WHERE key = 'asaas_split_enabled'").first<{ value: string }>();
+    if (splitSetting?.value !== '1') {
+      return [];
+    }
+
+    const subOrders = await db
+      .prepare(`
+        SELECT so.store_net_amount, so.delivery_fee, s.name as store_name, s.asaas_wallet_id
+        FROM sub_orders so
+        JOIN stores s ON s.id = so.store_id
+        WHERE so.order_id = ?
+      `)
+      .bind(orderId)
+      .all<any>();
 
     const splitRules: AsaasSplitRule[] = [];
-    for (const so of (subOrders.results || [])) {
+    for (const so of subOrders.results || []) {
       const walletId = String(so.asaas_wallet_id || '').trim();
       if (walletId) {
         const netValue = Number(((Number(so.store_net_amount) || 0) + (Number(so.delivery_fee) || 0)).toFixed(2));
@@ -101,19 +117,22 @@ export async function handlePaymentsRoutes(
     return splitRules;
   };
 
-  // Helper: verify caller is order owner, admin, or presents valid order accessToken
-  const isAuthorizedForOrder = (order: any, providedToken?: string | null): boolean => {
-    if (user && (user.role === 'admin' || user.role === 'superadmin')) return true;
+  const isAuthorizedForOrder = (order: any): boolean => {
+    if (user && (user.role === 'admin' || user.role === 'superadmin') && user.two_factor_enabled) return true;
     if (user && order.user_id && order.user_id === user.id) return true;
-    if (order.access_token && providedToken && constantTimeEqual(providedToken, order.access_token)) {
+    const cookieToken = req.cookies?.[`${ORDER_COOKIE_PREFIX}${order.order_code}`];
+    const tokenCandidate = cookieToken || body?.accessToken || req.query?.t || headers?.['x-order-token'];
+    const tokenNotExpired =
+      !order.access_token_expires_at || new Date(order.access_token_expires_at).getTime() > Date.now();
+    if (order.access_token && tokenCandidate && tokenNotExpired && constantTimeEqual(String(tokenCandidate), String(order.access_token))) {
       return true;
     }
     return false;
   };
 
-  // 3. POST /api/payments/charge/pix - Generate Pix Charge for an Order
+  // 3. POST /api/payments/charge/pix
   if (method === 'POST' && path === '/api/payments/charge/pix') {
-    const { orderId, customer, accessToken } = body || {};
+    const { orderId, customer } = body || {};
     if (!orderId) {
       return { status: 400, data: { error: 'ID do pedido obrigatório.' } };
     }
@@ -123,8 +142,7 @@ export async function handlePaymentsRoutes(
       return { status: 404, data: { error: 'Pedido não encontrado.' } };
     }
 
-    const tokenCandidate = accessToken || req.query?.t || headers?.['x-order-token'];
-    if (!isAuthorizedForOrder(order, tokenCandidate)) {
+    if (!isAuthorizedForOrder(order)) {
       return { status: 403, data: { error: 'Acesso não autorizado para gerar cobrança deste pedido.' } };
     }
 
@@ -139,27 +157,30 @@ export async function handlePaymentsRoutes(
         description: `Pedido ${order.order_code} - Shop da Cidade`,
         customer: {
           name: customer?.name || order.customer_name,
-          email: customer?.email || order.customer_email || 'cliente@shopdacidade.com.br',
+          email: customer?.email || order.customer_email,
           phone: customer?.phone || order.customer_phone,
           cpfCnpj: customer?.cpfCnpj || order.customer_cpf_cnpj
         },
         split: splitRules.length > 0 ? splitRules : undefined
       });
 
-      // Save Pix info to order
-      await db.prepare(`
-        UPDATE orders
-        SET asaas_charge_id = ?, pix_code = ?, pix_qr_base64 = ?, payment_status = 'pending', updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).bind(pixRes.chargeId, pixRes.pixCode, pixRes.pixQrBase64 || pixRes.pixQrCodeUrl || '', order.id).run();
+      await db
+        .prepare(`
+          UPDATE orders
+          SET asaas_charge_id = ?, asaas_invoice_url = COALESCE(?, asaas_invoice_url),
+              pix_code = ?, pix_qr_base64 = ?, payment_status = 'pending', updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `)
+        .bind(pixRes.chargeId, pixRes.invoiceUrl || null, pixRes.pixCode, pixRes.pixQrBase64 || '', order.id)
+        .run();
 
       return {
         status: 200,
         data: {
           success: true,
           chargeId: pixRes.chargeId,
+          invoiceUrl: pixRes.invoiceUrl,
           pixCode: pixRes.pixCode,
-          pixQrCodeUrl: pixRes.pixQrCodeUrl,
           pixQrBase64: pixRes.pixQrBase64,
           amount: order.total_amount,
           orderCode: order.order_code,
@@ -171,11 +192,14 @@ export async function handlePaymentsRoutes(
     }
   }
 
-  // 4. POST /api/payments/charge/card - Process Credit Card payment
+  // 4. POST /api/payments/charge/card (Asaas Hosted Checkout — no raw card fields accepted)
   if (method === 'POST' && path === '/api/payments/charge/card') {
-    const { orderId, customer, card, installments = 1, accessToken } = body || {};
-    if (!orderId || !card) {
-      return { status: 400, data: { error: 'Dados do pedido e do cartão obrigatórios.' } };
+    const { orderId, customer, card, installments = 1 } = body || {};
+    if (!orderId) {
+      return { status: 400, data: { error: 'ID do pedido obrigatório.' } };
+    }
+    if (card && (card.number || card.ccv)) {
+      return { status: 400, data: { error: 'Não envie número de cartão diretamente. Utilize a URL segura de checkout Asaas.' } };
     }
 
     const order = await db.prepare('SELECT * FROM orders WHERE id = ? OR order_code = ?').bind(orderId, orderId).first<any>();
@@ -183,9 +207,13 @@ export async function handlePaymentsRoutes(
       return { status: 404, data: { error: 'Pedido não encontrado.' } };
     }
 
-    const tokenCandidate = accessToken || req.query?.t || headers?.['x-order-token'];
-    if (!isAuthorizedForOrder(order, tokenCandidate)) {
+    if (!isAuthorizedForOrder(order)) {
       return { status: 403, data: { error: 'Acesso não autorizado para processar cobrança deste pedido.' } };
+    }
+
+    const effectiveDoc = customer?.cpfCnpj || order.customer_cpf_cnpj;
+    if (!isValidCpfOrCnpj(effectiveDoc)) {
+      return { status: 400, data: { error: 'CPF ou CNPJ válido obrigatório para pagamento com cartão.' } };
     }
 
     const splitRules = await computeOrderSplitRules(order.id);
@@ -193,28 +221,35 @@ export async function handlePaymentsRoutes(
     const asaas = new AsaasService(config);
 
     try {
+      const originUrl = req.origin || 'https://shopdacidade.pages.dev';
       const cardRes = await asaas.createCardCharge({
         orderId: order.order_code,
         amount: order.total_amount,
         description: `Pedido ${order.order_code} - Shop da Cidade`,
         customer: {
           name: customer?.name || order.customer_name,
-          email: customer?.email || order.customer_email || 'cliente@shopdacidade.com.br',
+          email: customer?.email || order.customer_email,
           phone: customer?.phone || order.customer_phone,
-          cpfCnpj: customer?.cpfCnpj || order.customer_cpf_cnpj,
+          cpfCnpj: normalizeDigits(effectiveDoc),
           postalCode: customer?.postalCode,
           addressNumber: customer?.addressNumber
         },
-        card,
-        installments,
-        split: splitRules.length > 0 ? splitRules : undefined
+        installments: Math.max(1, Math.min(12, Number(installments) || 1)),
+        split: splitRules.length > 0 ? splitRules : undefined,
+        callbackUrl: `${originUrl}/pedido/${order.order_code}`
       });
 
       if (cardRes.status === 'CONFIRMED' || cardRes.status === 'RECEIVED') {
-        await db.prepare("UPDATE orders SET asaas_charge_id = ?, payment_status = 'confirmed', updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(cardRes.chargeId, order.id).run();
+        await db
+          .prepare("UPDATE orders SET asaas_charge_id = ?, asaas_invoice_url = ?, payment_status = 'confirmed', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .bind(cardRes.chargeId, cardRes.invoiceUrl || null, order.id)
+          .run();
         await db.prepare("UPDATE sub_orders SET status = 'preparing', updated_at = CURRENT_TIMESTAMP WHERE order_id = ?").bind(order.id).run();
       } else {
-        await db.prepare("UPDATE orders SET asaas_charge_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(cardRes.chargeId, order.id).run();
+        await db
+          .prepare('UPDATE orders SET asaas_charge_id = ?, asaas_invoice_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+          .bind(cardRes.chargeId, cardRes.invoiceUrl || null, order.id)
+          .run();
       }
 
       return {
@@ -222,47 +257,51 @@ export async function handlePaymentsRoutes(
         data: {
           success: true,
           chargeId: cardRes.chargeId,
+          invoiceUrl: cardRes.invoiceUrl,
           status: cardRes.status,
           orderCode: order.order_code,
           splitAppliedCount: splitRules.length
         }
       };
     } catch (err: any) {
-      return { status: 400, data: { error: err.message || 'Erro ao processar cartão no Asaas.' } };
+      return { status: 400, data: { error: err.message || 'Erro ao gerar checkout Asaas.' } };
     }
   }
 
-  // 5. POST /api/payments/service-commission - Generate commission charge for Ótica, Manicure, Barbeiro after appointment
+  // 5. POST /api/payments/service-commission (Requires prestador/admin + 2FA)
   if (method === 'POST' && path === '/api/payments/service-commission') {
-    if (!user) {
-      return { status: 401, data: { error: 'Autenticação necessária.' } };
-    }
+    const check = requireVerifiedStaff2FA(user, ['prestador', 'admin', 'superadmin']);
+    if (!check.ok) return check.response;
 
     const { scheduleId, finalServiceAmount } = body || {};
-    if (!scheduleId || !finalServiceAmount) {
-      return { status: 400, data: { error: 'ID do agendamento e valor final do serviço são obrigatórios.' } };
+    const numFinal = Number(finalServiceAmount);
+    if (!scheduleId || Number.isNaN(numFinal) || numFinal <= 0) {
+      return { status: 400, data: { error: 'ID do agendamento e valor positivo do serviço são obrigatórios.' } };
     }
 
-    const schedule = await db.prepare(`
-      SELECT ss.*, sp.business_name, sp.user_id as provider_user_id
-      FROM service_schedules ss
-      JOIN service_providers sp ON sp.id = ss.provider_id
-      WHERE ss.id = ?
-    `).bind(scheduleId).first<any>();
+    const schedule = await db
+      .prepare(`
+        SELECT ss.*, sp.business_name, sp.user_id as provider_user_id
+        FROM service_schedules ss
+        JOIN service_providers sp ON sp.id = ss.provider_id
+        WHERE ss.id = ?
+      `)
+      .bind(scheduleId)
+      .first<any>();
 
     if (!schedule) {
       return { status: 404, data: { error: 'Agendamento de serviço não encontrado.' } };
     }
 
-    const isAdmin = user.role === 'admin' || user.role === 'superadmin';
-    if (!isAdmin && schedule.provider_user_id !== user.id) {
+    const isAdmin = user!.role === 'admin' || user!.role === 'superadmin';
+    if (!isAdmin && schedule.provider_user_id !== user!.id) {
       return { status: 403, data: { error: 'Acesso negado. Apenas o prestador responsável ou administrador pode faturar este atendimento.' } };
     }
 
     const config = await getAsaasConfig(db);
     const asaas = new AsaasService(config);
-
-    const commissionPercent = config.defaultCommissionPercent;
+    const serviceCommRow = await db.prepare("SELECT value FROM platform_settings WHERE key = 'service_commission_rate'").first<{ value: string }>();
+    const commissionPercent = serviceCommRow ? parseFloat(serviceCommRow.value) : config.defaultCommissionPercent;
 
     try {
       const result = await asaas.createServiceCommissionCharge({
@@ -270,21 +309,19 @@ export async function handlePaymentsRoutes(
         customerName: schedule.client_name,
         customerPhone: schedule.client_phone,
         serviceName: schedule.service_name,
-        finalAmount: Number(finalServiceAmount),
+        finalAmount: numFinal,
         commissionPercent,
         providerName: schedule.business_name
       });
 
-      // Update schedule with confirmed final amount and commission
-      await db.prepare(`
-        UPDATE service_schedules
-        SET total_price = ?, status = 'completed', notes = COALESCE(notes, '') || ?
-        WHERE id = ?
-      `).bind(
-        Number(finalServiceAmount),
-        ` [Valor final presencial: R$ ${Number(finalServiceAmount).toFixed(2)} - Comissão Asaas: R$ ${result.commissionAmount.toFixed(2)}]`,
-        schedule.id
-      ).run();
+      await db
+        .prepare(`
+          UPDATE service_schedules
+          SET total_price = ?, status = 'completed', notes = COALESCE(notes, '') || ?
+          WHERE id = ?
+        `)
+        .bind(numFinal, ` [Valor final presencial: R$ ${numFinal.toFixed(2)} - Comissão Asaas: R$ ${result.commissionAmount.toFixed(2)}]`, schedule.id)
+        .run();
 
       return {
         status: 200,
@@ -294,7 +331,7 @@ export async function handlePaymentsRoutes(
           commissionAmount: result.commissionAmount,
           commissionPercent,
           pixCode: result.pixCode,
-          pixQrCodeUrl: result.pixQrCodeUrl,
+          pixQrBase64: result.pixQrBase64,
           message: 'Cobrança de comissão de serviço gerada com sucesso.'
         }
       };
@@ -303,56 +340,85 @@ export async function handlePaymentsRoutes(
     }
   }
 
-  // 6. POST /api/payments/webhook - Asaas Webhook receiver with mandatory constant-time token verification
+  // 6. POST /api/payments/webhook (Validates token + externalReference + chargeId + amount >= expected)
   if (method === 'POST' && path === '/api/payments/webhook') {
     const config = await getAsaasConfig(db);
     const incomingToken = headers?.['asaas-access-token'] || headers?.['Asaas-Access-Token'] || headers?.['asaas_access_token'];
 
     if (!config.webhookToken) {
-      console.warn('[Asaas Webhook] Tentativa rejeitada: webhookToken ainda não configurado no servidor.');
       return { status: 401, data: { error: 'Token de webhook Asaas não configurado no painel administrativo.' } };
     }
 
     if (!incomingToken || !constantTimeEqual(incomingToken, config.webhookToken)) {
-      console.warn('[Asaas Webhook] Tentativa rejeitada: token de webhook inválido ou ausente.');
       return { status: 401, data: { error: 'Token de autenticação do webhook Asaas não autorizado.' } };
     }
 
     const event = body?.event;
     const payment = body?.payment;
-
-    console.log(`[Asaas Webhook] Evento recebido autenticado: ${event}`, payment?.id, payment?.externalReference);
-
     if (!payment) {
       return { status: 200, data: { received: true } };
     }
 
-    const externalRef = payment.externalReference; // e.g. "SDC-1234ABCD" or "svc_xxx"
+    const externalRef = payment.externalReference;
+    const paidValue = Number(payment.value || 0);
 
     if (event === 'PAYMENT_RECEIVED' || event === 'PAYMENT_CONFIRMED') {
       if (externalRef && externalRef.startsWith('sub_')) {
+        const sub = await db
+          .prepare('SELECT us.id, sp.price FROM user_subscriptions us JOIN subscription_plans sp ON sp.id = us.plan_id WHERE us.id = ?')
+          .bind(externalRef)
+          .first<{ id: string; price: number }>();
+        if (sub && paidValue + 0.05 < Number(sub.price || 0)) {
+          return { status: 400, data: { error: 'Valor recebido inferior ao valor do plano.' } };
+        }
         await activateSubscriptionRecord(db, externalRef);
-        await db.prepare(`
-          INSERT INTO audit_logs (id, user_name, action, entity_type, entity_id, details_json, created_at)
-          VALUES (?, 'Asaas Webhook', 'SUBSCRIPTION_ACTIVATED', 'subscription', ?, ?, CURRENT_TIMESTAMP)
-        `).bind('log_' + crypto.randomUUID().slice(0, 8), externalRef, JSON.stringify({ id: payment.id, status: payment.status, value: payment.value })).run();
+        await db
+          .prepare(`
+            INSERT INTO audit_logs (id, user_name, action, entity_type, entity_id, details_json, created_at)
+            VALUES (?, 'Asaas Webhook', 'SUBSCRIPTION_ACTIVATED', 'subscription', ?, ?, CURRENT_TIMESTAMP)
+          `)
+          .bind('log_' + crypto.randomUUID().slice(0, 8), externalRef, JSON.stringify({ id: payment.id, status: payment.status, value: paidValue }))
+          .run();
       } else if (externalRef && externalRef.startsWith('svc_')) {
         const scheduleId = externalRef.replace('svc_', '');
-        await db.prepare(`
-          UPDATE service_schedules
-          SET status = 'completed', notes = COALESCE(notes, '') || ' [Comissão paga via Asaas]'
-          WHERE id = ?
-        `).bind(scheduleId).run();
+        await db
+          .prepare(`
+            UPDATE service_schedules
+            SET status = 'completed', notes = COALESCE(notes, '') || ' [Comissão paga via Asaas]'
+            WHERE id = ?
+          `)
+          .bind(scheduleId)
+          .run();
       } else if (externalRef) {
-        const order = await db.prepare('SELECT id FROM orders WHERE order_code = ? OR id = ?').bind(externalRef, externalRef).first<any>();
+        const order = await db
+          .prepare('SELECT id, total_amount, asaas_charge_id FROM orders WHERE order_code = ? OR id = ?')
+          .bind(externalRef, externalRef)
+          .first<any>();
         if (order) {
+          if (order.asaas_charge_id && payment.id && !constantTimeEqual(String(order.asaas_charge_id), String(payment.id))) {
+            return { status: 400, data: { error: 'ID de cobrança divergente para este pedido.' } };
+          }
+          if (paidValue + 0.05 < Number(order.total_amount || 0)) {
+            await db
+              .prepare(`
+                INSERT INTO audit_logs (id, user_name, action, entity_type, entity_id, details_json, created_at)
+                VALUES (?, 'Asaas Webhook', 'PAYMENT_VALUE_MISMATCH', 'order', ?, ?, CURRENT_TIMESTAMP)
+              `)
+              .bind('log_' + crypto.randomUUID().slice(0, 8), order.id, JSON.stringify({ expected: order.total_amount, received: paidValue, paymentId: payment.id }))
+              .run();
+            return { status: 400, data: { error: 'Valor pago inferior ao total do pedido.' } };
+          }
+
           await db.prepare("UPDATE orders SET payment_status = 'confirmed', updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(order.id).run();
           await db.prepare("UPDATE sub_orders SET status = 'preparing', updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND status = 'pending'").bind(order.id).run();
 
-          await db.prepare(`
-            INSERT INTO audit_logs (id, user_name, action, entity_type, entity_id, details_json, created_at)
-            VALUES (?, 'Asaas Webhook', 'PAYMENT_CONFIRMED', 'order', ?, ?, CURRENT_TIMESTAMP)
-          `).bind('log_' + crypto.randomUUID().slice(0, 8), order.id, JSON.stringify({ id: payment.id, status: payment.status, value: payment.value })).run();
+          await db
+            .prepare(`
+              INSERT INTO audit_logs (id, user_name, action, entity_type, entity_id, details_json, created_at)
+              VALUES (?, 'Asaas Webhook', 'PAYMENT_CONFIRMED', 'order', ?, ?, CURRENT_TIMESTAMP)
+            `)
+            .bind('log_' + crypto.randomUUID().slice(0, 8), order.id, JSON.stringify({ id: payment.id, status: payment.status, value: paidValue }))
+            .run();
         }
       }
     } else if (event === 'PAYMENT_REFUNDED' || event === 'PAYMENT_OVERDUE') {
@@ -362,12 +428,15 @@ export async function handlePaymentsRoutes(
         if (order && order.payment_status !== nextPayStatus) {
           await db.prepare('UPDATE orders SET payment_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(nextPayStatus, order.id).run();
           if (event === 'PAYMENT_REFUNDED') {
-            const { results: itemsToRestore } = await db.prepare(`
-              SELECT oi.product_id, oi.quantity
-              FROM order_items oi
-              JOIN sub_orders so ON so.id = oi.sub_order_id
-              WHERE so.order_id = ? AND so.status != 'cancelled'
-            `).bind(order.id).all<any>();
+            const { results: itemsToRestore } = await db
+              .prepare(`
+                SELECT oi.product_id, oi.quantity
+                FROM order_items oi
+                JOIN sub_orders so ON so.id = oi.sub_order_id
+                WHERE so.order_id = ? AND so.status != 'cancelled'
+              `)
+              .bind(order.id)
+              .all<any>();
             for (const it of itemsToRestore || []) {
               await db.prepare('UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?').bind(it.quantity, it.product_id).run();
             }
@@ -380,17 +449,19 @@ export async function handlePaymentsRoutes(
     return { status: 200, data: { success: true, processedEvent: event } };
   }
 
-  // 7. POST /api/payments/simulate-success - Restricted strictly to administrators for testing
+  // 7. POST /api/payments/simulate-success (Admin + 2FA only)
   if (method === 'POST' && path === '/api/payments/simulate-success') {
-    if (!user || (user.role !== 'admin' && user.role !== 'superadmin')) {
-      return { status: 403, data: { error: 'Acesso negado. Apenas administradores podem simular pagamentos.' } };
-    }
+    const check = requireVerifiedStaff2FA(user, ['admin', 'superadmin']);
+    if (!check.ok) return check.response;
 
     const { orderCode } = body || {};
     if (!orderCode) return { status: 400, data: { error: 'orderCode obrigatório.' } };
 
     await db.prepare("UPDATE orders SET payment_status = 'confirmed', updated_at = CURRENT_TIMESTAMP WHERE order_code = ?").bind(orderCode).run();
-    await db.prepare("UPDATE sub_orders SET status = 'preparing', updated_at = CURRENT_TIMESTAMP WHERE order_id = (SELECT id FROM orders WHERE order_code = ?)").bind(orderCode).run();
+    await db
+      .prepare("UPDATE sub_orders SET status = 'preparing', updated_at = CURRENT_TIMESTAMP WHERE order_id = (SELECT id FROM orders WHERE order_code = ?)")
+      .bind(orderCode)
+      .run();
 
     return { status: 200, data: { success: true, message: `Pagamento do pedido ${orderCode} simulado e confirmado!` } };
   }

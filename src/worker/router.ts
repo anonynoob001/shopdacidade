@@ -15,14 +15,21 @@ import { handleSubscriptionsRoutes } from './routes/subscriptions';
 import { getUserByToken } from './services/auth';
 import { ensureIncrementalSchema, runSchemaMigration } from './schema_ddl';
 import { User } from './types';
+import { extractClientIp, parseCookies, SESSION_COOKIE_NAME, verifyCsrfProtection } from './utils/httpSecurity';
 
 export interface ApiRequest {
   method: string;
   path: string;
   query?: Record<string, string>;
   headers: Record<string, string>;
+  cookies?: Record<string, string>;
   body?: any;
   user?: User | null;
+  sessionToken?: string | null;
+  isHttps?: boolean;
+  origin?: string;
+  host?: string;
+  clientIp?: string;
   mediaBucket?: any;
   saveLocalMedia?: (objectKey: string, bytes: Uint8Array, contentType: string) => Promise<string>;
 }
@@ -30,7 +37,30 @@ export interface ApiRequest {
 export interface ApiResponse {
   status: number;
   headers?: Record<string, string>;
+  setCookies?: string[];
   data: any;
+}
+
+export function requireVerifiedStaff2FA(user: User | null | undefined, allowedRoles: string[]): { ok: true } | { ok: false; response: ApiResponse } {
+  if (!user) {
+    return { ok: false, response: { status: 401, data: { error: 'Autenticação necessária.' } } };
+  }
+  if (!allowedRoles.includes(user.role)) {
+    return { ok: false, response: { status: 403, data: { error: 'Acesso restrito.' } } };
+  }
+  if (!user.two_factor_enabled) {
+    return {
+      ok: false,
+      response: {
+        status: 403,
+        data: {
+          error: 'Ative a autenticação em duas etapas (2FA) para acessar ou operar este painel.',
+          code: '2FA_REQUIRED'
+        }
+      }
+    };
+  }
+  return { ok: true };
 }
 
 let dbReady = false;
@@ -39,7 +69,6 @@ async function ensureDatabaseReady(db: DatabaseAdapter) {
   if (dbReady) return;
 
   try {
-    // Check if critical tables 'users' and 'platform_settings' exist in D1 SQLite
     const usersTable = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='users'").first().catch(() => null);
     const settingsTable = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='platform_settings'").first().catch(() => null);
 
@@ -51,7 +80,6 @@ async function ensureDatabaseReady(db: DatabaseAdapter) {
       await ensureIncrementalSchema(db);
     }
 
-    // Verify users table exists now
     const verified = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='users'").first().catch(() => null);
     if (verified) {
       dbReady = true;
@@ -63,12 +91,25 @@ async function ensureDatabaseReady(db: DatabaseAdapter) {
 
 export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): Promise<ApiResponse> {
   try {
-    // Auto-initialize schema if tables are not yet created in D1
     await ensureDatabaseReady(db);
 
-    // Extract user from authorization header or cookie if present
+    const parsedCookies = req.cookies || parseCookies(req.headers['cookie']);
+    req.cookies = parsedCookies;
+    req.host = req.host || req.headers['x-forwarded-host'] || req.headers['host'];
+    req.origin = req.origin || req.headers['origin'];
+    req.isHttps = req.isHttps ?? (
+      req.headers['x-forwarded-proto'] === 'https' ||
+      String(req.origin || '').startsWith('https://')
+    );
+    req.clientIp = req.clientIp || extractClientIp(req.headers);
+
+    // Prefer HttpOnly session cookie, fallback to Authorization Bearer header
+    const cookieToken = parsedCookies[SESSION_COOKIE_NAME];
     const authHeader = req.headers['authorization'] || req.headers['Authorization'];
-    const token = authHeader?.replace(/^Bearer\s+/i, '');
+    const bearerToken = authHeader?.replace(/^Bearer\s+/i, '');
+    const token = cookieToken || bearerToken || undefined;
+    req.sessionToken = token || null;
+
     if (token) {
       try {
         req.user = await getUserByToken(db, token);
@@ -76,6 +117,17 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
         console.warn('[Shop da Cidade] Auth token resolution failed:', err);
         req.user = null;
       }
+    }
+
+    // CSRF protection for cookie-authenticated or browser-originated mutations
+    const csrfCheck = verifyCsrfProtection({
+      method: req.method,
+      path: req.path,
+      headers: req.headers,
+      usedCookieAuth: Boolean(cookieToken)
+    });
+    if (!csrfCheck.allowed) {
+      return { status: 403, data: { error: csrfCheck.error || 'Requisição bloqueada por proteção CSRF.' } };
     }
 
     // 1. Public routes
@@ -86,7 +138,7 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
     const authRes = await handleAuthRoutes(req, db);
     if (authRes) return authRes;
 
-    // 2.5. Media upload routes (Cloudflare R2 + Local)
+    // 2.5. Media upload routes
     const mediaRes = await handleMediaRoutes(req);
     if (mediaRes) return mediaRes;
 
@@ -110,11 +162,11 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
     const servRes = await handleServicesRoutes(req, db);
     if (servRes) return servRes;
 
-    // 8. Subscription Plans & Billing routes (includes /api/admin/plans)
+    // 8. Subscription Plans & Billing routes
     const subRes = await handleSubscriptionsRoutes(req, db);
     if (subRes) return subRes;
 
-    // 9. Asaas Payments routes (includes /api/payments/webhook)
+    // 9. Asaas Payments routes
     const payRes = await handlePaymentsRoutes(req, db);
     if (payRes) return payRes;
 
@@ -122,11 +174,10 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
     const adminRes = await handleAdminRoutes(req, db);
     if (adminRes) return adminRes;
 
-    // 10. Manual Cron Trigger endpoint (for testing cron jobs)
+    // 11. Manual Cron Trigger endpoint (requires admin + 2FA)
     if (req.method === 'POST' && req.path === '/api/cron/run') {
-      if (!req.user || (req.user.role !== 'admin' && req.user.role !== 'superadmin')) {
-        return { status: 403, data: { error: 'Acesso restrito.' } };
-      }
+      const check = requireVerifiedStaff2FA(req.user, ['admin', 'superadmin']);
+      if (!check.ok) return check.response;
       const cronSummary = await runCronTasks(db);
       return { status: 200, data: { success: true, summary: cronSummary } };
     }
@@ -137,8 +188,7 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
     return {
       status: 500,
       data: {
-        error: 'Ocorreu um erro interno ao processar a solicitação no servidor.',
-        message: error?.message || 'Erro inesperado'
+        error: 'Ocorreu um erro interno ao processar a solicitação no servidor.'
       }
     };
   }

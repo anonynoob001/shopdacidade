@@ -5,21 +5,36 @@ import { generateSalt, hashPassword } from './auth';
 export async function seedDatabase(db: DatabaseAdapter): Promise<void> {
   console.log('Verifying Shop Carajás database seeding for Canaã dos Carajás...');
 
-  // 1. Platform Settings
+  // 1. Platform Settings (preserve admin changes)
   const settings = [
     ['platform_name', 'Shop da Cidade'],
     ['site_tagline', 'O Shopping Virtual da Sua Cidade'],
     ['city_name', 'Canaã dos Carajás'],
     ['city_state', 'PA'],
-    ['primary_color', '#fdca04'],
-    ['secondary_color', '#0f172a'],
-    ['accent_color', '#f59e0b'],
-    ['official_whatsapp', '(94) 99123-4567'],
-    ['official_email', 'atendimento@shopdacidade.com.br'],
+    ['primary_color', '#0047F7'],
+    ['secondary_color', '#071536'],
+    ['accent_color', '#FA4802'],
+    ['official_whatsapp', ''],
+    ['official_email', ''],
     ['default_commission_rate', '8.0'],
-    ['pix_key', 'financeiro@shopdacidade.com.br'],
+    ['service_commission_rate', '8.0'],
+    ['asaas_split_enabled', '0'],
+    ['fee_pix_display', 'Pendente de preenchimento no Painel Admin'],
+    ['fee_card_display', 'Pendente de preenchimento no Painel Admin'],
+    ['fee_withdrawal_display', 'Pendente de preenchimento no Painel Admin'],
+    ['delivery_deadline_text', 'Definido por cada loja conforme o bairro (estimativa padrão de 20 a 60 minutos em Canaã dos Carajás)'],
+    ['cancellation_policy_text', 'Direito de arrependimento em até 7 dias corridos após o recebimento, conforme art. 49 do CDC.'],
+    ['legal_company_name', ''],
+    ['legal_cnpj', ''],
+    ['legal_address', ''],
+    ['dpo_name', ''],
+    ['dpo_email', ''],
+    ['dpo_phone', ''],
+    ['legal_docs_version', '2.0'],
+    ['legal_effective_date', ''],
+    ['pix_key', ''],
     ['pix_key_type', 'email'],
-    ['pix_beneficiary', 'SHOP DA CIDADE LTDA'],
+    ['pix_beneficiary', ''],
     ['pix_city', 'CANAA DOS CARAJAS'],
     ['free_delivery_active', '1'],
     ['courier_base_fee', '8.00'],
@@ -28,7 +43,7 @@ export async function seedDatabase(db: DatabaseAdapter): Promise<void> {
 
   for (const [key, value] of settings) {
     await db.prepare(`
-      INSERT OR REPLACE INTO platform_settings (key, value, updated_at)
+      INSERT OR IGNORE INTO platform_settings (key, value, updated_at)
       VALUES (?, ?, CURRENT_TIMESTAMP)
     `).bind(key, value).run();
   }
@@ -45,7 +60,7 @@ export async function seedDatabase(db: DatabaseAdapter): Promise<void> {
       highlight_included: 0,
       commission_discount_percent: 0,
       description: 'Ideal para pequenos comércios e lojas iniciando as vendas online em Canaã.',
-      features_json: JSON.stringify(['Até 25 produtos ativos', 'Receba pedidos com entrega e retirada', 'Painel de vendas completo', 'Comissão padrão de 8%'])
+      features_json: JSON.stringify(['Até 25 produtos ativos', 'Receba pedidos com entrega e retirada', 'Painel de vendas completo', 'Comissão padrão'])
     },
     {
       id: 'plan_store_pro',
@@ -57,7 +72,7 @@ export async function seedDatabase(db: DatabaseAdapter): Promise<void> {
       highlight_included: 1,
       commission_discount_percent: 3.0,
       description: 'Para lojas consolidadas com alto volume de vendas e destaque na plataforma.',
-      features_json: JSON.stringify(['Até 250 produtos cadastrados', 'Comissão reduzida de 5%', 'Selo de Loja Oficial', 'Destaque prioritário na página inicial', 'Suporte WhatsApp dedicado'])
+      features_json: JSON.stringify(['Até 250 produtos cadastrados', 'Desconto de 3 p.p. na comissão padrão', 'Selo de Loja Oficial', 'Destaque prioritário na página inicial', 'Suporte WhatsApp dedicado'])
     },
     {
       id: 'plan_pro_free',
@@ -69,7 +84,7 @@ export async function seedDatabase(db: DatabaseAdapter): Promise<void> {
       highlight_included: 0,
       commission_discount_percent: 0,
       description: 'Receba pedidos de orçamento e clientes de toda a cidade sem mensalidade.',
-      features_json: JSON.stringify(['Perfil público com WhatsApp', 'Receba até 15 orçamentos por mês', 'Agenda básica', 'Avaliações de clientes'])
+      features_json: JSON.stringify(['Perfil profissional verificado', 'Receba até 15 orçamentos por mês', 'Agenda básica', 'Avaliações de clientes'])
     },
     {
       id: 'plan_pro_vip',
@@ -129,9 +144,60 @@ export async function seedDatabase(db: DatabaseAdapter): Promise<void> {
     `).bind(scat.id, scat.name, scat.slug, scat.icon, scat.description, scat.sort_order).run();
   }
 
-  // 5. Seed Users
+  // Note: We never seed hardcoded passwords like '123456' on accounts.
+  // If zero admin users exist, the Admin panel offers a one-time first-run claim setup (/api/auth/claim-admin).
+  // Check existing non-admin demo entities only if DB already has zero stores/categories.
+  const existingUserCount = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>().catch(() => ({ cnt: 0 }));
+  if ((existingUserCount?.cnt || 0) > 0) {
+    console.log('Shop da Cidade categories & settings verified (existing user data preserved).');
+    return;
+  }
+
+  // On brand-new empty DB without users, only seed categories, plans, and banners (no demo/backdoor accounts)
+  const bannersOnlyCheck = await db.prepare('SELECT COUNT(*) as cnt FROM promotional_banners').first<{ cnt: number }>().catch(() => ({ cnt: 0 }));
+  if ((bannersOnlyCheck?.cnt || 0) === 0) {
+    const bannersInit = [
+      {
+        id: 'banner_1',
+        title: 'Compre no Comércio de Canaã dos Carajás com Entrega Rápida',
+        subtitle: 'Materiais de construção, supermercado, eletrônicos e farmácia na porta da sua casa.',
+        image_url: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=1400&h=500&fit=crop&q=80',
+        link_url: '/lojas',
+        target_type: 'store',
+        position: 1
+      },
+      {
+        id: 'banner_2',
+        title: 'Precisa de Climatização, Eletricista ou Limpeza?',
+        subtitle: 'Conecte-se com os melhores profissionais autônomos verificados de Canaã dos Carajás.',
+        image_url: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=1400&h=500&fit=crop&q=80',
+        link_url: '/servicos',
+        target_type: 'service',
+        position: 2
+      },
+      {
+        id: 'banner_3',
+        title: 'Seja um Parceiro Shop da Cidade!',
+        subtitle: 'Cadastre sua loja ou ofereça seus serviços profissionais para milhares de moradores.',
+        image_url: 'https://images.unsplash.com/photo-1556742049-0a67e557224f?w=1400&h=500&fit=crop&q=80',
+        link_url: '/cadastro-parceiro',
+        target_type: 'join',
+        position: 3
+      }
+    ];
+    for (const b of bannersInit) {
+      await db.prepare(`
+        INSERT OR IGNORE INTO promotional_banners (id, title, subtitle, image_url, link_url, target_type, position, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+      `).bind(b.id, b.title, b.subtitle, b.image_url, b.link_url, b.target_type, b.position).run();
+    }
+  }
+  return;
+
+  // 5. Legacy demo block kept unreachable for fresh DBs (no hardcoded passwords seeded)
   const salt = generateSalt();
-  const defaultPasswordHash = await hashPassword('123456', salt);
+  const unreachableSecret = crypto.randomUUID() + crypto.randomUUID();
+  const defaultPasswordHash = await hashPassword(unreachableSecret, salt);
 
   const users = [
     {

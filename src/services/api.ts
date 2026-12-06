@@ -1,35 +1,45 @@
 // Shop Carajás - Frontend API Service & Formatting Utilities
 
-export function getAuthToken(): string | null {
-  return localStorage.getItem('shop_carajas_token');
-}
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  data?: any;
 
-export function setAuthToken(token: string | null) {
-  if (token) {
-    localStorage.setItem('shop_carajas_token', token);
-  } else {
-    localStorage.removeItem('shop_carajas_token');
+  constructor(message: string, status: number, data?: any) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = data?.code;
+    this.data = data;
   }
 }
 
 export async function apiRequest<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const token = getAuthToken();
   const headers = new Headers(options.headers || {});
-  headers.set('Content-Type', 'application/json');
-
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+  if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
   }
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+
+  // Remove any legacy client-stored auth token from browser storage
+  try {
+    localStorage.removeItem('shop_carajas_token');
+  } catch {}
 
   const response = await fetch(endpoint, {
     ...options,
+    credentials: 'include',
     headers
   });
 
   const data = await response.json().catch(() => null);
 
   if (!response.ok) {
-    throw new Error(data?.error || data?.message || `Erro na requisição: ${response.status}`);
+    throw new ApiError(
+      data?.error || data?.message || `Erro na requisição: ${response.status}`,
+      response.status,
+      data
+    );
   }
 
   return data as T;
@@ -42,15 +52,16 @@ export async function compressImageFile(
   quality = 0.85,
   preserveTransparency = false
 ): Promise<string> {
+  const allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
+  if (!allowedMimes.includes(file.type)) {
+    throw new Error('Formato de imagem inválido. Envie apenas arquivos PNG, JPG/JPEG ou WebP.');
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = reject;
     reader.onload = (e) => {
       const raw = e.target?.result as string;
-      if (file.type === 'image/svg+xml') {
-        resolve(raw);
-        return;
-      }
       const img = new window.Image();
       img.onerror = reject;
       img.onload = () => {

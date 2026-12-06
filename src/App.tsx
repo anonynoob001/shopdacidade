@@ -1,6 +1,7 @@
 // Shop da Cidade - Main App Component with Dynamic Theming & Direct Store URLs
 import React, { useEffect, useState } from 'react';
 import { BottomNavigation } from './components/BottomNavigation';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { AuthProvider } from './context/AuthContext';
@@ -53,6 +54,12 @@ function parseLocationToRoute(): { view: string; param?: string } {
   const providerMatch = pathname.match(/^\/(?:prestador|provider)\/([a-z0-9-_]+)/i);
   if (providerMatch) {
     return { view: 'provider-detail', param: providerMatch[1] };
+  }
+
+  // 4.1 Order confirmation direct URL: /pedido/:code
+  const orderMatch = window.location.pathname.match(/^\/pedido\/([a-zA-Z0-9_-]+)/i);
+  if (orderMatch) {
+    return { view: 'order-confirmation', param: orderMatch[1] };
   }
 
   // 5. Hidden Admin / Painel route
@@ -141,6 +148,8 @@ function ShopCidadeApp() {
       newPath = '/painel';
     } else if (view === 'partner-register') {
       newPath = '/parceiro';
+    } else if (view === 'order-confirmation' && param) {
+      newPath = `/pedido/${param}`;
     } else if (view === 'terms') {
       newPath = '/termos';
     } else if (view === 'privacy') {
@@ -259,6 +268,7 @@ function ShopCidadeApp() {
       )}
 
       <AuthModal />
+      <CookieConsentBanner onNavigate={handleNavigate} />
 
       {/* Offline Mode Indicator */}
       {!isOnline && (

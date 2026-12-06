@@ -43,14 +43,19 @@ export async function hashPassword(password: string, salt: string): Promise<stri
 export async function verifyPassword(password: string, salt: string, storedHash: string): Promise<boolean> {
   if (!password || !salt || !storedHash) return false;
   const hash = await hashPassword(password, salt);
-  return hash === storedHash;
+  if (hash.length !== storedHash.length) return false;
+  let diff = 0;
+  for (let i = 0; i < hash.length; i++) {
+    diff |= hash.charCodeAt(i) ^ storedHash.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 export function generateToken(): string {
   return `${crypto.randomUUID()}-${crypto.randomUUID()}`.replace(/-/g, '');
 }
 
-export async function createSession(db: DatabaseAdapter, userId: string, daysValid = 30): Promise<string> {
+export async function createSession(db: DatabaseAdapter, userId: string, daysValid = 7): Promise<string> {
   const token = generateToken();
   const sessionId = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + daysValid * 24 * 60 * 60 * 1000).toISOString();
@@ -63,16 +68,22 @@ export async function createSession(db: DatabaseAdapter, userId: string, daysVal
   return token;
 }
 
+export async function invalidateUserSessions(db: DatabaseAdapter, userId: string): Promise<void> {
+  if (!userId) return;
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId).run().catch(() => {});
+}
+
 export async function getUserByToken(db: DatabaseAdapter, token?: string): Promise<User | null> {
   if (!token) return null;
 
   try {
+    const nowIso = new Date().toISOString();
     const session = await db.prepare(`
       SELECT s.user_id, s.expires_at, u.*
       FROM sessions s
       JOIN users u ON u.id = s.user_id
-      WHERE s.token = ? AND s.expires_at > CURRENT_TIMESTAMP AND u.is_active = 1
-    `).bind(token).first<any>().catch(() => null);
+      WHERE s.token = ? AND s.expires_at > ? AND u.is_active = 1
+    `).bind(token, nowIso).first<any>().catch(() => null);
 
     if (!session) return null;
 
@@ -81,16 +92,21 @@ export async function getUserByToken(db: DatabaseAdapter, token?: string): Promi
       name: session.name,
       email: session.email,
       phone: session.phone,
+      cpf_cnpj: session.cpf_cnpj,
       role: session.role as UserRole,
       is_active: session.is_active,
-      two_factor_enabled: session.two_factor_enabled,
+      email_verified: Boolean(session.email_verified),
+      two_factor_enabled: Boolean(session.two_factor_enabled),
+      terms_accepted_at: session.terms_accepted_at,
+      terms_version: session.terms_version,
+      privacy_version: session.privacy_version,
       created_at: session.created_at,
       updated_at: session.updated_at
     };
 
     return user;
   } catch (err) {
-    console.warn('[Shop da Cidade] getUserByToken error (invalid token or uninitialized DB):', err);
+    console.warn('[Shop da Cidade] getUserByToken error:', err);
     return null;
   }
 }
@@ -299,7 +315,7 @@ export async function recordFailedLogin(db: DatabaseAdapter, identifier: string)
   record.attempts += 1;
   const now = Date.now();
   if (record.attempts >= 5) {
-    record.blockedUntil = now + 10 * 60 * 1000; // 10 minutes block
+    record.blockedUntil = now + 15 * 60 * 1000; // 15 minutes block
   }
   const expiresAt = Math.max(record.blockedUntil, now + 15 * 60 * 1000);
 

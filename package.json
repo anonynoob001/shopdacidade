@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "start": "tsx server.ts",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "scan:secrets": "node -e \"const fs=require('fs'),path=require('path');const dir='dist/assets';if(!fs.existsSync(dir)){console.error('dist/assets missing');process.exit(1);}const bad=[/SECRETS_ENCRYPTION_KEY/g,/ASAAS_API_KEY/g,/ASAAS_WEBHOOK_TOKEN/g,/VAINABAG_CLIENT_SECRET/g,/VAINABAG_WEBHOOK_TOKEN/g,/\\$aact_/g,/sk_live_/g,/\\b123456\\b/g];let hits=0;for(const f of fs.readdirSync(dir)){if(!f.endsWith('.js'))continue;const txt=fs.readFileSync(path.join(dir,f),'utf8');for(const re of bad){if(re.test(txt)){console.error('Match',re,'in',f);hits++;}}}if(hits){process.exit(1);}console.log('Bundle secret scan OK');\""
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

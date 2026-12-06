@@ -1,7 +1,7 @@
-// Shop Carajás - Central Admin Panel Routes
+// Shop da Cidade - Central Admin Panel Routes (2FA-Protected, Read-Only SQL Console, CSV Sanitized)
 import { DatabaseAdapter } from '../db';
+import { ApiRequest, requireVerifiedStaff2FA } from '../router';
 import { getAsaasConfig } from '../services/asaas';
-import { verifyPassword } from '../services/auth';
 import {
   decryptSecret,
   encryptSecret,
@@ -10,50 +10,60 @@ import {
   maskSecret,
   SENSITIVE_SETTING_KEYS
 } from '../services/secrets';
-import { User } from '../types';
+import { sanitizeCsvCell, sanitizeLinkUrl, validateSafeExternalImageUrl } from '../utils/security';
 
-export async function handleAdminRoutes(req: { method: string; path: string; query?: any; body?: any; user?: User | null; mediaBucket?: any }, db: DatabaseAdapter) {
-  const { method, path, query, body, user, mediaBucket } = req;
+export async function handleAdminRoutes(req: ApiRequest, db: DatabaseAdapter) {
+  const { method, path, body, user, mediaBucket } = req;
 
   if (!path.startsWith('/api/admin')) {
     return null;
   }
 
-  // Authorization check: User must be admin or superadmin
-  if (!user || (user.role !== 'admin' && user.role !== 'superadmin')) {
-    return { status: 403, data: { error: 'Acesso restrito ao Painel Central da Administração.' } };
+  // Authorization + Mandatory 2FA check for Admin & Superadmin
+  const staffCheck = requireVerifiedStaff2FA(user, ['admin', 'superadmin']);
+  if (!staffCheck.ok) {
+    if (!user || (user.role !== 'admin' && user.role !== 'superadmin')) {
+      return { status: 403, data: { error: 'Acesso restrito ao Painel Central da Administração.' } };
+    }
+    return staffCheck.response;
   }
 
-  // GET /api/admin/metrics (Real business indicators)
+  // GET /api/admin/metrics
   if (method === 'GET' && path === '/api/admin/metrics') {
     const [counts, orderStats, storesCount, providersCount, couriersCount] = await Promise.all([
-      db.prepare(`
-        SELECT 
-          (SELECT COUNT(*) FROM users) as total_users,
-          (SELECT COUNT(*) FROM stores WHERE status = 'active') as active_stores,
-          (SELECT COUNT(*) FROM service_providers WHERE is_approved = 1) as active_providers,
-          (SELECT COUNT(*) FROM couriers WHERE is_approved = 1) as active_couriers,
-          (SELECT COUNT(*) FROM quote_requests) as total_quotes,
-          (SELECT COUNT(*) FROM service_schedules) as total_schedules
-      `).first<any>(),
-      db.prepare(`
-        SELECT 
-          COUNT(*) as total_orders,
-          COALESCE(SUM(total_amount), 0) as gmv,
-          COALESCE(SUM(total_delivery_fee), 0) as total_delivery_fees
-        FROM orders
-        WHERE payment_status = 'confirmed'
-      `).first<any>(),
+      db
+        .prepare(`
+          SELECT 
+            (SELECT COUNT(*) FROM users) as total_users,
+            (SELECT COUNT(*) FROM stores WHERE status = 'active') as active_stores,
+            (SELECT COUNT(*) FROM service_providers WHERE is_approved = 1) as active_providers,
+            (SELECT COUNT(*) FROM couriers WHERE is_approved = 1) as active_couriers,
+            (SELECT COUNT(*) FROM quote_requests) as total_quotes,
+            (SELECT COUNT(*) FROM service_schedules) as total_schedules
+        `)
+        .first<any>(),
+      db
+        .prepare(`
+          SELECT 
+            COUNT(*) as total_orders,
+            COALESCE(SUM(total_amount), 0) as gmv,
+            COALESCE(SUM(total_delivery_fee), 0) as total_delivery_fees
+          FROM orders
+          WHERE payment_status = 'confirmed'
+        `)
+        .first<any>(),
       db.prepare("SELECT COUNT(*) as count FROM stores WHERE status = 'pending'").first<{ count: number }>(),
       db.prepare('SELECT COUNT(*) as count FROM service_providers WHERE is_approved = 0').first<{ count: number }>(),
       db.prepare('SELECT COUNT(*) as count FROM couriers WHERE is_approved = 0').first<{ count: number }>()
     ]);
 
-    const commissions = await db.prepare(`
-      SELECT COALESCE(SUM(commission_amount), 0) as total_commission
-      FROM sub_orders
-      WHERE status != 'cancelled'
-    `).first<{ total_commission: number }>();
+    const commissions = await db
+      .prepare(`
+        SELECT COALESCE(SUM(commission_amount), 0) as total_commission
+        FROM sub_orders
+        WHERE status != 'cancelled'
+      `)
+      .first<{ total_commission: number }>();
 
     return {
       status: 200,
@@ -78,7 +88,9 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
 
   // GET /api/admin/users
   if (method === 'GET' && path === '/api/admin/users') {
-    const { results } = await db.prepare('SELECT id, name, email, phone, role, is_active, created_at FROM users ORDER BY created_at DESC LIMIT 100').all();
+    const { results } = await db
+      .prepare('SELECT id, name, email, phone, cpf_cnpj, role, is_active, two_factor_enabled, terms_accepted_at, created_at FROM users ORDER BY created_at DESC LIMIT 100')
+      .all();
     return { status: 200, data: { users: results } };
   }
 
@@ -98,32 +110,37 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
       return { status: 400, data: { error: 'Perfil de usuário inválido.' } };
     }
 
-    if (user.role !== 'superadmin' && (role === 'superadmin' || targetUser.role === 'superadmin')) {
+    if (user!.role !== 'superadmin' && (role === 'superadmin' || targetUser.role === 'superadmin')) {
       return { status: 403, data: { error: 'Apenas um Super Admin pode gerenciar contas Super Admin.' } };
     }
 
-    if (targetUserId === user.id && is_active !== undefined && !is_active) {
+    if (targetUserId === user!.id && is_active !== undefined && !is_active) {
       return { status: 400, data: { error: 'Você não pode desativar a própria conta logada.' } };
     }
 
-    await db.prepare(`
-      UPDATE users SET
-        role = COALESCE(?, role),
-        is_active = COALESCE(?, is_active),
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).bind(role || null, is_active !== undefined ? (is_active ? 1 : 0) : null, targetUserId).run();
+    await db
+      .prepare(`
+        UPDATE users SET
+          role = COALESCE(?, role),
+          is_active = COALESCE(?, is_active),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `)
+      .bind(role || null, is_active !== undefined ? (is_active ? 1 : 0) : null, targetUserId)
+      .run();
 
-    // Audit log
-    await db.prepare(`
-      INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
-      VALUES (?, ?, ?, 'UPDATE_USER', 'user', ?, ?)
-    `).bind('log_' + crypto.randomUUID().slice(0, 8), user.id, user.name, targetUserId, JSON.stringify(body)).run();
+    await db
+      .prepare(`
+        INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
+        VALUES (?, ?, ?, 'UPDATE_USER', 'user', ?, ?)
+      `)
+      .bind('log_' + crypto.randomUUID().slice(0, 8), user!.id, user!.name, targetUserId, JSON.stringify({ role, is_active }))
+      .run();
 
     return { status: 200, data: { success: true } };
   }
 
-  // POST /api/admin/users/:id/reset-code (Generate 15-min password recovery code for support via WhatsApp)
+  // POST /api/admin/users/:id/reset-code
   const resetCodeMatch = path.match(/^\/api\/admin\/users\/([a-zA-Z0-9_-]+)\/reset-code$/);
   if (method === 'POST' && resetCodeMatch) {
     const targetUserId = resetCodeMatch[1];
@@ -139,15 +156,21 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
     await db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0').bind(targetUser.id).run();
-    await db.prepare(`
-      INSERT INTO password_resets (id, user_id, email, code, expires_at, used)
-      VALUES (?, ?, ?, ?, ?, 0)
-    `).bind(resetId, targetUser.id, targetUser.email, code, expiresAt).run();
+    await db
+      .prepare(`
+        INSERT INTO password_resets (id, user_id, email, code, expires_at, used)
+        VALUES (?, ?, ?, ?, ?, 0)
+      `)
+      .bind(resetId, targetUser.id, targetUser.email, code, expiresAt)
+      .run();
 
-    await db.prepare(`
-      INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
-      VALUES (?, ?, ?, 'ADMIN_RESET_CODE', 'user', ?, ?)
-    `).bind('log_' + crypto.randomUUID().slice(0, 8), user.id, user.name, targetUser.id, JSON.stringify({ targetEmail: targetUser.email })).run();
+    await db
+      .prepare(`
+        INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
+        VALUES (?, ?, ?, 'ADMIN_RESET_CODE', 'user', ?, ?)
+      `)
+      .bind('log_' + crypto.randomUUID().slice(0, 8), user!.id, user!.name, targetUser.id, JSON.stringify({ targetEmail: targetUser.email }))
+      .run();
 
     return {
       status: 200,
@@ -162,13 +185,15 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
 
   // GET /api/admin/stores
   if (method === 'GET' && path === '/api/admin/stores') {
-    const { results } = await db.prepare(`
-      SELECT s.*, u.name as owner_name, u.email as owner_email,
-             (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as total_products
-      FROM stores s
-      JOIN users u ON u.id = s.user_id
-      ORDER BY s.created_at DESC
-    `).all();
+    const { results } = await db
+      .prepare(`
+        SELECT s.*, u.name as owner_name, u.email as owner_email,
+               (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as total_products
+        FROM stores s
+        JOIN users u ON u.id = s.user_id
+        ORDER BY s.created_at DESC
+      `)
+      .all();
     return { status: 200, data: { stores: results } };
   }
 
@@ -178,34 +203,39 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
     const storeId = storeAdminMatch[1];
     const { status, is_featured, commission_rate_override, category } = body || {};
 
-    await db.prepare(`
-      UPDATE stores SET
-        status = COALESCE(?, status),
-        is_featured = COALESCE(?, is_featured),
-        commission_rate_override = ?,
-        category = COALESCE(?, category),
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).bind(
-      status || null,
-      is_featured !== undefined ? (is_featured ? 1 : 0) : null,
-      commission_rate_override !== undefined ? Number(commission_rate_override) : null,
-      category || null,
-      storeId
-    ).run();
+    await db
+      .prepare(`
+        UPDATE stores SET
+          status = COALESCE(?, status),
+          is_featured = COALESCE(?, is_featured),
+          commission_rate_override = ?,
+          category = COALESCE(?, category),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `)
+      .bind(
+        status || null,
+        is_featured !== undefined ? (is_featured ? 1 : 0) : null,
+        commission_rate_override !== undefined ? Number(commission_rate_override) : null,
+        category || null,
+        storeId
+      )
+      .run();
 
     return { status: 200, data: { success: true } };
   }
 
   // GET /api/admin/providers
   if (method === 'GET' && path === '/api/admin/providers') {
-    const { results } = await db.prepare(`
-      SELECT sp.*, u.name as owner_name, u.email as owner_email, sc.name as category_name
-      FROM service_providers sp
-      JOIN users u ON u.id = sp.user_id
-      LEFT JOIN service_categories sc ON sc.id = sp.category_id
-      ORDER BY sp.created_at DESC
-    `).all();
+    const { results } = await db
+      .prepare(`
+        SELECT sp.*, u.name as owner_name, u.email as owner_email, sc.name as category_name
+        FROM service_providers sp
+        JOIN users u ON u.id = sp.user_id
+        LEFT JOIN service_categories sc ON sc.id = sp.category_id
+        ORDER BY sp.created_at DESC
+      `)
+      .all();
     return { status: 200, data: { providers: results } };
   }
 
@@ -215,17 +245,16 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
     const providerId = providerAdminMatch[1];
     const { is_approved, is_featured } = body || {};
 
-    await db.prepare(`
-      UPDATE service_providers SET
-        is_approved = COALESCE(?, is_approved),
-        is_featured = COALESCE(?, is_featured),
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).bind(
-      is_approved !== undefined ? (is_approved ? 1 : 0) : null,
-      is_featured !== undefined ? (is_featured ? 1 : 0) : null,
-      providerId
-    ).run();
+    await db
+      .prepare(`
+        UPDATE service_providers SET
+          is_approved = COALESCE(?, is_approved),
+          is_featured = COALESCE(?, is_featured),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `)
+      .bind(is_approved !== undefined ? (is_approved ? 1 : 0) : null, is_featured !== undefined ? (is_featured ? 1 : 0) : null, providerId)
+      .run();
 
     return { status: 200, data: { success: true } };
   }
@@ -234,7 +263,7 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
   if (method === 'GET' && path === '/api/admin/settings') {
     const { results } = await db.prepare('SELECT key, value FROM platform_settings').all();
     const settings: Record<string, string> = {};
-    for (const row of (results as any[])) {
+    for (const row of results as any[]) {
       if (SENSITIVE_SETTING_KEYS.has(row.key)) {
         const plain = await decryptSecret(row.value);
         settings[row.key] = '';
@@ -257,21 +286,43 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
       if (SENSITIVE_SETTING_KEYS.has(key)) {
         const trimmed = strVal.trim();
         if (!trimmed || isMaskedPlaceholder(trimmed)) {
-          continue; // Never wipe already saved secret when admin saves unrelated settings
+          continue;
         }
         const encrypted = await encryptSecret(trimmed);
-        await db.prepare(`
-          INSERT OR REPLACE INTO platform_settings (key, value, updated_at)
-          VALUES (?, ?, CURRENT_TIMESTAMP)
-        `).bind(key, encrypted).run();
+        await db
+          .prepare(`
+            INSERT OR REPLACE INTO platform_settings (key, value, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+          `)
+          .bind(key, encrypted)
+          .run();
         continue;
       }
 
-      await db.prepare(`
-        INSERT OR REPLACE INTO platform_settings (key, value, updated_at)
-        VALUES (?, ?, CURRENT_TIMESTAMP)
-      `).bind(key, strVal).run();
+      if (key === 'site_logo_url' && strVal.trim()) {
+        const checkImg = validateSafeExternalImageUrl(strVal.trim());
+        if (!checkImg.valid && !strVal.trim().startsWith('data:image/')) {
+          return { status: 400, data: { error: checkImg.error || 'URL do logotipo inválida.' } };
+        }
+      }
+
+      await db
+        .prepare(`
+          INSERT OR REPLACE INTO platform_settings (key, value, updated_at)
+          VALUES (?, ?, CURRENT_TIMESTAMP)
+        `)
+        .bind(key, strVal)
+        .run();
     }
+
+    await db
+      .prepare(`
+        INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
+        VALUES (?, ?, ?, 'UPDATE_SETTINGS', 'platform_settings', 'global', ?)
+      `)
+      .bind('log_' + crypto.randomUUID().slice(0, 8), user!.id, user!.name, JSON.stringify({ updatedKeys: Object.keys(settingsMap) }))
+      .run();
+
     return { status: 200, data: { success: true } };
   }
 
@@ -284,11 +335,26 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
   // POST /api/admin/banners
   if (method === 'POST' && path === '/api/admin/banners') {
     const { title, subtitle, image_url, link_url, target_type = 'store', position = 1 } = body || {};
+    if (!title || !image_url) {
+      return { status: 400, data: { error: 'Título e URL da imagem são obrigatórios.' } };
+    }
+    const imgCheck = validateSafeExternalImageUrl(image_url);
+    if (!imgCheck.valid) {
+      return { status: 400, data: { error: imgCheck.error || 'URL da imagem inválida.' } };
+    }
+    const cleanLink = link_url ? sanitizeLinkUrl(link_url) : null;
+    if (link_url && !cleanLink) {
+      return { status: 400, data: { error: 'Link de destino inválido. Use caminho interno (/...) ou HTTPS válido.' } };
+    }
+
     const bannerId = 'banner_' + crypto.randomUUID().slice(0, 8);
-    await db.prepare(`
-      INSERT INTO promotional_banners (id, title, subtitle, image_url, link_url, target_type, position, is_active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-    `).bind(bannerId, title, subtitle || null, image_url, link_url || null, target_type, Number(position)).run();
+    await db
+      .prepare(`
+        INSERT INTO promotional_banners (id, title, subtitle, image_url, link_url, target_type, position, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+      `)
+      .bind(bannerId, String(title).trim(), subtitle || null, imgCheck.url!, cleanLink, target_type, Number(position))
+      .run();
 
     return { status: 201, data: { success: true, id: bannerId } };
   }
@@ -307,19 +373,31 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
     return { status: 200, data: { logs: results } };
   }
 
-  // GET /api/admin/export-csv
+  // GET /api/admin/export-csv (Formula-injection-safe CSV export)
   if (method === 'GET' && path === '/api/admin/export-csv') {
-    const { results: orders } = await db.prepare(`
-      SELECT o.order_code, o.customer_name, o.customer_email, o.customer_phone,
-             o.payment_method, o.payment_status, o.total_amount, o.total_delivery_fee,
-             o.created_at
-      FROM orders o
-      ORDER BY o.created_at DESC
-    `).all();
+    const { results: orders } = await db
+      .prepare(`
+        SELECT o.order_code, o.customer_name, o.customer_email, o.customer_phone,
+               o.payment_method, o.payment_status, o.total_amount, o.total_delivery_fee,
+               o.created_at
+        FROM orders o
+        ORDER BY o.created_at DESC
+      `)
+      .all();
 
     let csv = 'Código;Cliente;Email;Telefone;Pagamento;Status;Valor_Total;Taxa_Entrega;Data\n';
-    for (const ord of (orders as any[])) {
-      csv += `"${ord.order_code}";"${ord.customer_name}";"${ord.customer_email}";"${ord.customer_phone}";"${ord.payment_method}";"${ord.payment_status}";"${ord.total_amount}";"${ord.total_delivery_fee}";"${ord.created_at}"\n`;
+    for (const ord of orders as any[]) {
+      csv += [
+        sanitizeCsvCell(ord.order_code),
+        sanitizeCsvCell(ord.customer_name),
+        sanitizeCsvCell(ord.customer_email),
+        sanitizeCsvCell(ord.customer_phone),
+        sanitizeCsvCell(ord.payment_method),
+        sanitizeCsvCell(ord.payment_status),
+        sanitizeCsvCell(ord.total_amount),
+        sanitizeCsvCell(ord.total_delivery_fee),
+        sanitizeCsvCell(ord.created_at)
+      ].join(';') + '\n';
     }
 
     return {
@@ -332,7 +410,7 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
     };
   }
 
-  // GET /api/admin/database/stats (Cloudflare D1 & Database Inspector)
+  // GET /api/admin/database/stats
   if (method === 'GET' && path === '/api/admin/database/stats') {
     try {
       const knownTables = [
@@ -341,12 +419,9 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
         'products',
         'product_categories',
         'service_providers',
-        'service_items',
         'orders',
         'sub_orders',
         'order_items',
-        'couriers',
-        'delivery_assignments',
         'quote_requests',
         'service_schedules',
         'subscription_plans',
@@ -365,9 +440,7 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
           const count = res?.count || 0;
           tables.push({ name: t, count });
           totalRecords += count;
-        } catch {
-          // table might not be created yet
-        }
+        } catch {}
       }
 
       return {
@@ -381,135 +454,141 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
           tables
         }
       };
-    } catch (err: any) {
-      return { status: 500, data: { error: err.message || 'Falha ao inspecionar o banco de dados.' } };
+    } catch {
+      return { status: 500, data: { error: 'Falha ao inspecionar o banco de dados.' } };
     }
   }
 
-  // POST /api/admin/database/query (Cloudflare D1 Live SQL Console)
+  // POST /api/admin/database/query (Strictly Superadmin + Read-Only single SELECT/PRAGMA/EXPLAIN)
   if (method === 'POST' && path === '/api/admin/database/query') {
+    if (user!.role !== 'superadmin') {
+      return { status: 403, data: { error: 'Apenas o Super Admin pode consultar o console SQL.' } };
+    }
+
     const { query: sqlQuery } = body || {};
     if (!sqlQuery || typeof sqlQuery !== 'string' || !sqlQuery.trim()) {
       return { status: 400, data: { error: 'Comando SQL não informado.' } };
     }
 
-    const trimmed = sqlQuery.trim();
-    const isSelect = /^SELECT\b/i.test(trimmed) || /^PRAGMA\b/i.test(trimmed) || /^EXPLAIN\b/i.test(trimmed);
+    // Strip trailing semicolon only; reject multi-statements or non-read-only commands
+    const trimmed = sqlQuery.trim().replace(/;+$/, '').trim();
+    if (trimmed.includes(';')) {
+      return { status: 403, data: { error: 'Múltiplas instruções SQL são bloqueadas por segurança.' } };
+    }
+
+    const isReadOnly = /^(SELECT|PRAGMA|EXPLAIN)\b/i.test(trimmed);
+    const hasMutatingKeywords = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|VACUUM|REINDEX)\b/i.test(trimmed);
+    if (!isReadOnly || hasMutatingKeywords) {
+      return {
+        status: 403,
+        data: { error: 'Console SQL restrito ao modo somente leitura (SELECT, PRAGMA ou EXPLAIN).' }
+      };
+    }
 
     const startTime = performance.now();
     try {
-      if (isSelect) {
-        // Enforce safe limit if not specified
-        let safeQuery = trimmed;
-        if (!/LIMIT\s+\d+/i.test(trimmed)) {
-          safeQuery += ' LIMIT 100';
-        }
-
-        const { results } = await db.prepare(safeQuery).all();
-        const latencyMs = Math.round(performance.now() - startTime);
-        const rows = (results as any[]) || [];
-        const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-
-        return {
-          status: 200,
-          data: {
-            success: true,
-            columns,
-            rows,
-            rowCount: rows.length,
-            latencyMs
-          }
-        };
-      } else {
-        // Non-select statement (INSERT, UPDATE, DELETE, CREATE, etc.)
-        await db.exec(trimmed);
-        const latencyMs = Math.round(performance.now() - startTime);
-
-        return {
-          status: 200,
-          data: {
-            success: true,
-            columns: ['status'],
-            rows: [{ status: 'Comando executado com sucesso no Cloudflare D1.' }],
-            rowCount: 1,
-            latencyMs
-          }
-        };
+      let safeQuery = trimmed;
+      if (/^SELECT\b/i.test(trimmed) && !/LIMIT\s+\d+/i.test(trimmed)) {
+        safeQuery += ' LIMIT 100';
       }
+
+      const { results } = await db.prepare(safeQuery).all();
+      const latencyMs = Math.round(performance.now() - startTime);
+      const rows = (results as any[]) || [];
+      const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+
+      return {
+        status: 200,
+        data: {
+          success: true,
+          columns,
+          rows,
+          rowCount: rows.length,
+          latencyMs
+        }
+      };
     } catch (err: any) {
       const latencyMs = Math.round(performance.now() - startTime);
       return {
         status: 400,
         data: {
           success: false,
-          error: err.message || 'Erro na execução do comando SQL',
+          error: err.message || 'Erro na execução da consulta SQL.',
           latencyMs
         }
       };
     }
   }
 
-  // GET /api/admin/launch-readiness (Production Readiness Pre-flight Checklist)
+  // GET /api/admin/launch-readiness
   if (method === 'GET' && path === '/api/admin/launch-readiness') {
-    const [asaasConfig, settingsRows, countsRow, superAdminsRes] = await Promise.all([
+    const [asaasConfig, settingsRows, countsRow] = await Promise.all([
       getAsaasConfig(db),
       db.prepare('SELECT key, value FROM platform_settings').all<any>(),
-      db.prepare(`
-        SELECT
-          (SELECT COUNT(*) FROM stores WHERE id IN ('store_construcao','store_mercado','store_tech','store_moda','store_casa','store_farmacia')) as demo_stores,
-          (SELECT COUNT(*) FROM stores WHERE id NOT IN ('store_construcao','store_mercado','store_tech','store_moda','store_casa','store_farmacia')) as real_stores,
-          (SELECT COUNT(*) FROM service_providers WHERE id IN ('prov_otica_visao','prov_climatizacao','prov_eletrica')) as demo_providers,
-          (SELECT COUNT(*) FROM service_providers WHERE id NOT IN ('prov_otica_visao','prov_climatizacao','prov_eletrica')) as real_providers,
-          (SELECT COUNT(*) FROM stores WHERE status = 'active' AND (asaas_wallet_id IS NULL OR TRIM(asaas_wallet_id) = '')) as stores_without_wallet,
-          (SELECT COUNT(*) FROM orders) as total_orders,
-          (SELECT COUNT(*) FROM users WHERE id IN ('usr_cliente','usr_lojista','usr_prestador','usr_entregador')) as demo_users
-      `).first<any>(),
-      db.prepare(`
-        SELECT email, salt, password_hash FROM users
-        WHERE role = 'superadmin' AND is_active = 1
-      `).all<{ email: string; salt: string; password_hash: string }>().catch(() => ({ results: [] }))
+      db
+        .prepare(`
+          SELECT
+            (SELECT COUNT(*) FROM stores WHERE id IN ('store_construcao','store_mercado','store_tech','store_moda','store_casa','store_farmacia')) as demo_stores,
+            (SELECT COUNT(*) FROM stores WHERE id NOT IN ('store_construcao','store_mercado','store_tech','store_moda','store_casa','store_farmacia')) as real_stores,
+            (SELECT COUNT(*) FROM service_providers WHERE id IN ('prov_otica_visao','prov_climatizacao','prov_eletrica')) as demo_providers,
+            (SELECT COUNT(*) FROM service_providers WHERE id NOT IN ('prov_otica_visao','prov_climatizacao','prov_eletrica')) as real_providers,
+            (SELECT COUNT(*) FROM stores WHERE status = 'active' AND (asaas_wallet_id IS NULL OR TRIM(asaas_wallet_id) = '')) as stores_without_wallet,
+            (SELECT COUNT(*) FROM orders) as total_orders,
+            (SELECT COUNT(*) FROM users WHERE id IN ('usr_cliente','usr_lojista','usr_prestador','usr_entregador')) as demo_users,
+            (SELECT COUNT(*) FROM users WHERE role IN ('admin', 'superadmin', 'lojista', 'prestador') AND is_active = 1 AND COALESCE(two_factor_enabled, 0) = 0) as staff_without_2fa
+        `)
+        .first<any>()
     ]);
 
-    let defaultAdminEmail: string | null = null;
-    for (const adm of (superAdminsRes.results || [])) {
-      if (await verifyPassword('123456', adm.salt, adm.password_hash)) {
-        defaultAdminEmail = adm.email;
-        break;
-      }
-    }
-
     const sMap: Record<string, string> = {};
-    for (const r of (settingsRows.results || [])) {
+    for (const r of settingsRows.results || []) {
       sMap[r.key] = r.value;
     }
 
     const hasSecretsKey = hasMasterSecretKeyConfigured();
+    const hasLegalInfo = Boolean(
+      sMap.legal_company_name?.trim() && sMap.legal_cnpj?.trim() && sMap.dpo_email?.trim() && sMap.legal_effective_date?.trim()
+    );
 
     const checks = [
       {
-        id: 'secrets_encryption_key',
-        label: 'Chave mestra de criptografia do servidor (SECRETS_ENCRYPTION_KEY)',
+        id: 'master_encryption',
+        label: 'Chave mestra de criptografia do servidor configurada',
         ok: hasSecretsKey,
         critical: true,
         detail: hasSecretsKey
-          ? 'Chave AES-256-GCM ativa para proteger credenciais no banco'
-          : 'Configure SECRETS_ENCRYPTION_KEY nas variáveis secretas da Cloudflare antes de salvar chaves de API'
+          ? 'Criptografia AES-256-GCM ativa para proteger credenciais no banco'
+          : 'Configure a variável secreta de criptografia no painel de ambiente do servidor'
       },
       {
-        id: 'admin_default_password',
-        label: 'Senha padrão de fábrica do Super Admin alterada',
-        ok: !defaultAdminEmail,
+        id: 'staff_2fa_enabled',
+        label: 'Autenticação em duas etapas (2FA) ativa para administradores e parceiros',
+        ok: Number(countsRow?.staff_without_2fa || 0) === 0,
         critical: true,
-        detail: defaultAdminEmail
-          ? `A conta ${defaultAdminEmail} ainda usa a senha padrão '123456' — troque na aba Segurança!`
-          : 'Senha padrão substituída com segurança'
+        detail:
+          Number(countsRow?.staff_without_2fa || 0) === 0
+            ? 'Todos os painéis administrativos e parceiros estão protegidos por 2FA'
+            : `${countsRow.staff_without_2fa} conta(s) administrativa(s) ou parceira(s) ainda sem 2FA ativo`
+      },
+      {
+        id: 'legal_dpo_fields',
+        label: 'Dados jurídicos (Razão Social, CNPJ, DPO/Encarregado e Vigência) preenchidos',
+        ok: hasLegalInfo,
+        critical: true,
+        detail: hasLegalInfo
+          ? `${sMap.legal_company_name} • CNPJ ${sMap.legal_cnpj}`
+          : 'Preencha Razão Social, CNPJ, DPO e data de vigência na aba Institucional & LGPD'
       },
       {
         id: 'asaas_key',
         label: 'Chave de API Asaas configurada (criptografada no servidor)',
         ok: Boolean(asaasConfig.apiKey && asaasConfig.apiKey.length > 10),
         critical: true,
-        detail: asaasConfig.apiKey ? (asaasConfig.usingEnvKey ? 'Via variável de ambiente' : 'Salva criptografada em AES-256-GCM') : 'Pendente na aba Pagamentos Asaas'
+        detail: asaasConfig.apiKey
+          ? asaasConfig.usingEnvKey
+            ? 'Via variável de ambiente segura'
+            : 'Salva criptografada em AES-256-GCM'
+          : 'Pendente na aba Pagamentos Asaas'
       },
       {
         id: 'asaas_prod',
@@ -527,10 +606,10 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
       },
       {
         id: 'r2_storage',
-        label: 'Armazenamento de imagens Cloudflare R2 (MEDIA_BUCKET)',
+        label: 'Armazenamento de imagens em nuvem configurado',
         ok: Boolean(mediaBucket),
         critical: false,
-        detail: mediaBucket ? 'Bucket R2 ativo para fotos de lojas e produtos' : 'Usando modo local/otimizado — vincule o bucket MEDIA_BUCKET na Cloudflare'
+        detail: mediaBucket ? 'Bucket de mídia ativo para fotos de lojas e produtos' : 'Usando modo local/otimizado — vincule o bucket R2 na Cloudflare'
       },
       {
         id: 'contact_info',
@@ -541,21 +620,23 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
       },
       {
         id: 'demo_clean',
-        label: 'Dados de demonstração (lojas/produtos fictícios) limpos',
+        label: 'Dados de demonstração limpos',
         ok: Number(countsRow?.demo_stores || 0) === 0 && Number(countsRow?.demo_providers || 0) === 0,
         critical: false,
-        detail: Number(countsRow?.demo_stores || 0) > 0
-          ? `${countsRow.demo_stores} lojas demo e ${countsRow.demo_providers} prestadores demo ainda ativos`
-          : 'Catálogo limpo apenas com parceiros reais'
+        detail:
+          Number(countsRow?.demo_stores || 0) > 0
+            ? `${countsRow.demo_stores} lojas demo e ${countsRow.demo_providers} prestadores demo ainda ativos`
+            : 'Catálogo limpo apenas com parceiros reais'
       },
       {
         id: 'partner_wallets',
         label: 'Lojas ativas com Wallet ID Asaas para Split automático',
         ok: Number(countsRow?.stores_without_wallet || 0) === 0,
         critical: false,
-        detail: Number(countsRow?.stores_without_wallet || 0) > 0
-          ? `${countsRow.stores_without_wallet} loja(s) ainda sem Wallet ID configurada (farão repasse manual)`
-          : 'Todas as lojas ativas estão prontas para Split automático'
+        detail:
+          Number(countsRow?.stores_without_wallet || 0) > 0
+            ? `${countsRow.stores_without_wallet} loja(s) ainda sem Wallet ID configurada`
+            : 'Todas as lojas ativas estão prontas para Split automático'
       }
     ];
 
@@ -576,9 +657,9 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
     };
   }
 
-  // POST /api/admin/reset-demo-data (Safely remove seeded demo data before go-live)
+  // POST /api/admin/reset-demo-data
   if (method === 'POST' && path === '/api/admin/reset-demo-data') {
-    if (user.role !== 'superadmin') {
+    if (user!.role !== 'superadmin') {
       return { status: 403, data: { error: 'Apenas o Super Admin pode limpar os dados de demonstração.' } };
     }
 
@@ -592,45 +673,36 @@ export async function handleAdminRoutes(req: { method: string; path: string; que
     const demoUserIds = ['usr_cliente', 'usr_lojista', 'usr_prestador', 'usr_entregador'];
 
     try {
-      // Delete orders & deliveries linked to demo stores or demo users
-      await db.prepare(`DELETE FROM deliveries WHERE sub_order_id IN (SELECT id FROM sub_orders WHERE store_id IN (${demoStoreIds.map(() => '?').join(',')}))`)
-        .bind(...demoStoreIds).run().catch(() => {});
-      await db.prepare(`DELETE FROM order_items WHERE sub_order_id IN (SELECT id FROM sub_orders WHERE store_id IN (${demoStoreIds.map(() => '?').join(',')}))`)
-        .bind(...demoStoreIds).run().catch(() => {});
-      await db.prepare(`DELETE FROM sub_orders WHERE store_id IN (${demoStoreIds.map(() => '?').join(',')})`)
-        .bind(...demoStoreIds).run().catch(() => {});
-      await db.prepare(`DELETE FROM orders WHERE user_id IN (${demoUserIds.map(() => '?').join(',')}) OR id NOT IN (SELECT DISTINCT order_id FROM sub_orders)`)
-        .bind(...demoUserIds).run().catch(() => {});
+      await db.prepare(`DELETE FROM deliveries WHERE sub_order_id IN (SELECT id FROM sub_orders WHERE store_id IN (${demoStoreIds.map(() => '?').join(',')}))`).bind(...demoStoreIds).run().catch(() => {});
+      await db.prepare(`DELETE FROM order_items WHERE sub_order_id IN (SELECT id FROM sub_orders WHERE store_id IN (${demoStoreIds.map(() => '?').join(',')}))`).bind(...demoStoreIds).run().catch(() => {});
+      await db.prepare(`DELETE FROM sub_orders WHERE store_id IN (${demoStoreIds.map(() => '?').join(',')})`).bind(...demoStoreIds).run().catch(() => {});
+      await db.prepare(`DELETE FROM orders WHERE user_id IN (${demoUserIds.map(() => '?').join(',')}) OR id NOT IN (SELECT DISTINCT order_id FROM sub_orders)`).bind(...demoUserIds).run().catch(() => {});
 
-      await db.prepare(`DELETE FROM products WHERE store_id IN (${demoStoreIds.map(() => '?').join(',')})`)
-        .bind(...demoStoreIds).run();
-      await db.prepare(`DELETE FROM stores WHERE id IN (${demoStoreIds.map(() => '?').join(',')})`)
-        .bind(...demoStoreIds).run();
+      await db.prepare(`DELETE FROM products WHERE store_id IN (${demoStoreIds.map(() => '?').join(',')})`).bind(...demoStoreIds).run();
+      await db.prepare(`DELETE FROM stores WHERE id IN (${demoStoreIds.map(() => '?').join(',')})`).bind(...demoStoreIds).run();
 
-      await db.prepare(`DELETE FROM quote_proposals WHERE provider_id IN (${demoProviderIds.map(() => '?').join(',')})`)
-        .bind(...demoProviderIds).run().catch(() => {});
-      await db.prepare(`DELETE FROM quote_requests WHERE provider_id IN (${demoProviderIds.map(() => '?').join(',')})`)
-        .bind(...demoProviderIds).run().catch(() => {});
-      await db.prepare(`DELETE FROM service_schedules WHERE provider_id IN (${demoProviderIds.map(() => '?').join(',')})`)
-        .bind(...demoProviderIds).run().catch(() => {});
-      await db.prepare(`DELETE FROM service_providers WHERE id IN (${demoProviderIds.map(() => '?').join(',')})`)
-        .bind(...demoProviderIds).run();
+      await db.prepare(`DELETE FROM quote_proposals WHERE provider_id IN (${demoProviderIds.map(() => '?').join(',')})`).bind(...demoProviderIds).run().catch(() => {});
+      await db.prepare(`DELETE FROM quote_requests WHERE provider_id IN (${demoProviderIds.map(() => '?').join(',')})`).bind(...demoProviderIds).run().catch(() => {});
+      await db.prepare(`DELETE FROM service_schedules WHERE provider_id IN (${demoProviderIds.map(() => '?').join(',')})`).bind(...demoProviderIds).run().catch(() => {});
+      await db.prepare(`DELETE FROM service_providers WHERE id IN (${demoProviderIds.map(() => '?').join(',')})`).bind(...demoProviderIds).run();
 
       await db.prepare("DELETE FROM couriers WHERE id = 'courier_carlos'").run().catch(() => {});
-      await db.prepare(`DELETE FROM users WHERE id IN (${demoUserIds.map(() => '?').join(',')})`)
-        .bind(...demoUserIds).run();
+      await db.prepare(`DELETE FROM users WHERE id IN (${demoUserIds.map(() => '?').join(',')})`).bind(...demoUserIds).run();
       await db.prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('demo_mode_enabled', '0', CURRENT_TIMESTAMP)").run();
 
-      await db.prepare(`
-        INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
-        VALUES (?, ?, ?, 'RESET_DEMO_DATA', 'platform', 'demo_cleanup', ?)
-      `).bind('log_' + crypto.randomUUID().slice(0, 8), user.id, user.name, JSON.stringify({ clearedAt: new Date().toISOString() })).run();
+      await db
+        .prepare(`
+          INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
+          VALUES (?, ?, ?, 'RESET_DEMO_DATA', 'platform', 'demo_cleanup', ?)
+        `)
+        .bind('log_' + crypto.randomUUID().slice(0, 8), user!.id, user!.name, JSON.stringify({ clearedAt: new Date().toISOString() }))
+        .run();
 
       return {
         status: 200,
         data: {
           success: true,
-          message: 'Dados fictícios de demonstração removidos com segurança! Categorias, planos, configurações e contas reais foram preservados.'
+          message: 'Dados de demonstração removidos com segurança! Categorias, planos, configurações e contas reais foram preservados.'
         }
       };
     } catch (err: any) {

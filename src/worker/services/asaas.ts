@@ -1,4 +1,5 @@
-// Shop da Cidade - Asaas Payment Gateway Integration Service
+// Shop da Cidade - Asaas Payment Gateway Integration Service (Hosted Card Checkout & Local QR Generation)
+import QRCode from 'qrcode';
 import { DatabaseAdapter } from '../db';
 import { decryptSecret, getEnvVar } from './secrets';
 
@@ -41,15 +42,9 @@ export interface CreateCardChargeParams {
   amount: number;
   description: string;
   customer: AsaasCustomerInput;
-  card: {
-    holderName: string;
-    number: string;
-    expiryMonth: string;
-    expiryYear: string;
-    ccv: string;
-  };
   installments?: number;
   split?: AsaasSplitRule[];
+  callbackUrl?: string;
 }
 
 export async function getAsaasConfig(db: DatabaseAdapter): Promise<AsaasConfig> {
@@ -80,6 +75,15 @@ export async function getAsaasConfig(db: DatabaseAdapter): Promise<AsaasConfig> 
   };
 }
 
+export async function generateLocalPixQrDataUrl(pixPayload: string): Promise<string> {
+  if (!pixPayload) return '';
+  try {
+    return await QRCode.toDataURL(pixPayload, { width: 260, margin: 1 });
+  } catch {
+    return '';
+  }
+}
+
 export class AsaasService {
   private baseUrl: string;
   private apiKey: string;
@@ -93,12 +97,12 @@ export class AsaasService {
 
   private async request<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
     if (!this.apiKey) {
-      throw new Error('Chave de API do Asaas não configurada. Configure no painel Super Admin.');
+      throw new Error('Chave de API do Asaas não configurada no Painel Admin.');
     }
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'access_token': this.apiKey,
+      access_token: this.apiKey,
       ...((options.headers as any) || {})
     };
 
@@ -117,11 +121,9 @@ export class AsaasService {
     return data as T;
   }
 
-  // Find or create customer in Asaas
   async getOrCreateCustomer(customer: AsaasCustomerInput): Promise<string> {
-    // If test mode or mock, return simulated customer ID
     if (!this.apiKey || this.apiKey.includes('test_simulated')) {
-      return 'cus_simulated_' + Math.random().toString(36).substring(2, 9);
+      return 'cus_simulated_' + crypto.randomUUID().slice(0, 8);
     }
 
     try {
@@ -153,13 +155,12 @@ export class AsaasService {
     return created.id;
   }
 
-  // Create PIX Charge with immediate QR Code
+  // Create PIX Charge with locally rendered Data URL QR Code
   async createPixCharge(params: CreatePixChargeParams): Promise<{
     chargeId: string;
     status: string;
     value: number;
     pixCode: string;
-    pixQrCodeUrl?: string;
     pixQrBase64?: string;
     invoiceUrl?: string;
     dueDate: string;
@@ -167,15 +168,15 @@ export class AsaasService {
     const today = new Date().toISOString().split('T')[0];
     const dueDate = params.dueDate || today;
 
-    // Simulation fallback if API key is not yet set
     if (!this.apiKey || this.apiKey.includes('test_simulated')) {
-      const simulatedPixCode = `00020126580014br.gov.bcb.pix0136${Math.random().toString(36).substring(2, 14)}520400005303986540${params.amount.toFixed(2)}5802BR5915SHOP DA CIDADE6017CANAA DOS CARAJAS62070503***6304ABCD`;
+      const simulatedPixCode = `00020126580014br.gov.bcb.pix0136${crypto.randomUUID()}520400005303986540${params.amount.toFixed(2)}5802BR5915SHOP DA CIDADE6017CANAA DOS CARAJAS62070503***6304ABCD`;
+      const pixQrBase64 = await generateLocalPixQrDataUrl(simulatedPixCode);
       return {
-        chargeId: 'pay_sim_' + Math.random().toString(36).substring(2, 10),
+        chargeId: 'pay_sim_' + crypto.randomUUID().slice(0, 8),
         status: 'PENDING',
         value: params.amount,
         pixCode: simulatedPixCode,
-        pixQrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(simulatedPixCode)}`,
+        pixQrBase64,
         dueDate
       };
     }
@@ -201,7 +202,6 @@ export class AsaasService {
       body: JSON.stringify(payload)
     });
 
-    // Fetch Pix QR Code and copy-paste string
     let pixCode = '';
     let pixQrBase64 = '';
 
@@ -213,7 +213,7 @@ export class AsaasService {
       }>(`/payments/${charge.id}/pixQrCode`);
 
       pixCode = qrRes.payload;
-      pixQrBase64 = qrRes.encodedImage;
+      pixQrBase64 = qrRes.encodedImage ? `data:image/png;base64,${qrRes.encodedImage.replace(/^data:image\/png;base64,/, '')}` : await generateLocalPixQrDataUrl(pixCode);
     } catch (e) {
       console.warn('Failed to fetch Asaas Pix QR Code:', e);
     }
@@ -224,13 +224,12 @@ export class AsaasService {
       value: charge.value,
       pixCode,
       pixQrBase64,
-      pixQrCodeUrl: pixCode ? `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(pixCode)}` : undefined,
       invoiceUrl: charge.invoiceUrl,
       dueDate: charge.dueDate
     };
   }
 
-  // Create Credit Card Charge
+  // Create Hosted Credit Card Charge (No raw PAN/CVV passes through our servers)
   async createCardCharge(params: CreateCardChargeParams): Promise<{
     chargeId: string;
     status: string;
@@ -241,9 +240,10 @@ export class AsaasService {
 
     if (!this.apiKey || this.apiKey.includes('test_simulated')) {
       return {
-        chargeId: 'pay_card_sim_' + Math.random().toString(36).substring(2, 10),
-        status: 'CONFIRMED',
-        value: params.amount
+        chargeId: 'pay_card_sim_' + crypto.randomUUID().slice(0, 8),
+        status: 'PENDING',
+        value: params.amount,
+        invoiceUrl: undefined
       };
     }
 
@@ -256,22 +256,15 @@ export class AsaasService {
       dueDate: today,
       description: params.description,
       externalReference: params.orderId,
-      creditCard: {
-        holderName: params.card.holderName,
-        number: params.card.number.replace(/\s+/g, ''),
-        expiryMonth: params.card.expiryMonth,
-        expiryYear: params.card.expiryYear,
-        ccv: params.card.ccv
-      },
-      creditCardHolderInfo: {
-        name: params.customer.name,
-        email: params.customer.email,
-        cpfCnpj: params.customer.cpfCnpj ? params.customer.cpfCnpj.replace(/\D/g, '') : '00000000000',
-        postalCode: params.customer.postalCode ? params.customer.postalCode.replace(/\D/g, '') : '68537000',
-        addressNumber: params.customer.addressNumber || 'S/N',
-        phone: params.customer.phone ? params.customer.phone.replace(/\D/g, '') : '94991234567'
-      }
+      postalService: false
     };
+
+    if (params.callbackUrl) {
+      payload.callback = {
+        successUrl: params.callbackUrl,
+        autoRedirect: true
+      };
+    }
 
     if (params.installments && params.installments > 1) {
       payload.installmentCount = params.installments;
@@ -295,7 +288,6 @@ export class AsaasService {
     };
   }
 
-  // Create Service Commission Link (For Ótica, Manicure, Barbeiro after appointment)
   async createServiceCommissionCharge(params: {
     serviceScheduleId: string;
     customerName: string;
@@ -309,7 +301,7 @@ export class AsaasService {
     chargeId: string;
     commissionAmount: number;
     pixCode: string;
-    pixQrCodeUrl?: string;
+    pixQrBase64?: string;
   }> {
     const commissionAmount = Number(((params.finalAmount * params.commissionPercent) / 100).toFixed(2));
     const description = `Comissão de Serviço (${params.commissionPercent}%) - ${params.serviceName} em ${params.providerName}`;
@@ -320,7 +312,7 @@ export class AsaasService {
       description,
       customer: {
         name: params.customerName,
-        email: params.customerEmail || 'cliente@shopdacidade.com.br',
+        email: params.customerEmail || 'atendimento@shopdacidade.com.br',
         phone: params.customerPhone
       }
     });
@@ -329,11 +321,10 @@ export class AsaasService {
       chargeId: res.chargeId,
       commissionAmount,
       pixCode: res.pixCode,
-      pixQrCodeUrl: res.pixQrCodeUrl
+      pixQrBase64: res.pixQrBase64
     };
   }
 
-  // Get charge status from Asaas
   async getCharge(chargeId: string): Promise<any> {
     if (!this.apiKey || this.apiKey.includes('test_simulated')) {
       return { id: chargeId, status: 'CONFIRMED', value: 100 };

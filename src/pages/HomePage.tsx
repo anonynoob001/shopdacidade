@@ -94,9 +94,12 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate, selectedNeighbor
       const lower = cat.name.toLowerCase();
       if (!seenNames.has(lower)) {
         seenNames.add(lower);
-        const count = allStores.filter(
-          s => s.category?.toLowerCase() === lower || s.category?.toLowerCase() === cat.slug?.toLowerCase()
-        ).length;
+        const count =
+          typeof cat.store_count === 'number'
+            ? cat.store_count
+            : allStores.filter(
+                s => s.category?.toLowerCase() === lower || s.category?.toLowerCase() === cat.slug?.toLowerCase()
+              ).length;
         list.push({
           id: cat.id,
           name: cat.name,

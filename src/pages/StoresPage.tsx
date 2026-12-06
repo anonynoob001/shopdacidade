@@ -55,9 +55,12 @@ export const StoresPage: React.FC<StoresPageProps> = ({
           const lower = c.name.toLowerCase();
           if (!seen.has(lower)) {
             seen.add(lower);
-            const count = allStores.filter((s: Store) => 
-              s.category?.toLowerCase() === lower || s.category?.toLowerCase() === c.slug?.toLowerCase()
-            ).length;
+            const count =
+              typeof c.store_count === 'number'
+                ? c.store_count
+                : allStores.filter(
+                    (s: Store) => s.category?.toLowerCase() === lower || s.category?.toLowerCase() === c.slug?.toLowerCase()
+                  ).length;
             enrichedCats.push({
               id: c.id,
               name: c.name,

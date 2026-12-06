@@ -97,7 +97,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
   city_name: 'Canaã dos Carajás',
   city_state: 'PA',
   ...DEFAULT_SITE_COLORS,
-  official_whatsapp: '(94) 99123-4567',
+  official_whatsapp: '',
   official_email: 'atendimento@shopdacidade.com.br',
   banner_notice: 'Bem-vindo ao Shop da Cidade! Conectando você às melhores lojas e prestadores de Canaã dos Carajás - PA.',
   banner_notice_active: '1',

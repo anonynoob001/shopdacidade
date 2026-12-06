@@ -1,4 +1,4 @@
-// Shop Carajás - Full-Stack Express Server (Port 3000 & Vite Middlewares)
+// Shop da Cidade - Full-Stack Express Server (Port 3000, Security Headers, Cookie Auth & Vite Middlewares)
 import express, { Request, Response } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -9,11 +9,11 @@ import { createNodeSqliteAdapter, setGlobalDb } from './src/worker/db.ts';
 import { dispatchApiRequest } from './src/worker/router.ts';
 import { setMasterSecretKey } from './src/worker/services/secrets.ts';
 import { seedDatabase } from './src/worker/services/seed.ts';
+import { getCorsHeaders, getSecurityHeaders, isBlockedSensitivePath } from './src/worker/utils/httpSecurity.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Parse CLI arguments (e.g., --port 3000 --host 0.0.0.0)
 const args = process.argv.slice(2);
 const portIndex = args.indexOf('--port');
 const cliPort = portIndex !== -1 && args[portIndex + 1] ? parseInt(args[portIndex + 1]) : null;
@@ -22,8 +22,51 @@ const PORT = cliPort || (isProduction && process.env.PORT ? Number(process.env.P
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '10mb' }));
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '4mb' }));
   app.use(express.urlencoded({ extended: true }));
+
+  // Global security middleware: block sensitive files & apply baseline security headers
+  app.use((req: Request, res: Response, next) => {
+    const isHttps = req.headers['x-forwarded-proto'] === 'https' || req.secure;
+    const isApi = req.path.startsWith('/api/');
+
+    // Allow Vite dev modules in development while always blocking dotfiles, configs, SQL, backups, .data
+    const blocked = isBlockedSensitivePath(req.path);
+    const allowViteDevSrc =
+      !isProduction &&
+      req.path.startsWith('/src/') &&
+      !req.path.startsWith('/src/worker/') &&
+      /\.(tsx?|css|png|jpg|webp)(\?.*)?$/i.test(req.path);
+    if (blocked && !allowViteDevSrc) {
+      res.status(404).send('Not Found');
+      return;
+    }
+
+    const secHeaders = getSecurityHeaders({ isHttps, isProduction, isApi });
+    for (const [k, v] of Object.entries(secHeaders)) {
+      res.setHeader(k, v);
+    }
+
+    if (isApi) {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      const host = typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host']
+        : typeof req.headers.host === 'string'
+        ? req.headers.host
+        : undefined;
+      const cors = getCorsHeaders(origin, host);
+      for (const [k, v] of Object.entries(cors)) {
+        res.setHeader(k, v);
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+
+    next();
+  });
 
   // Ensure data directory exists
   const dataDir = path.resolve(__dirname, '.data');
@@ -51,14 +94,12 @@ async function startServer() {
   // Initialize SQLite database
   const dbPath = path.resolve(dataDir, 'shop_carajas.db');
   const sqliteInstance = new DatabaseSync(dbPath);
-  
-  // Enable foreign keys
   sqliteInstance.exec('PRAGMA foreign_keys = ON;');
 
   const dbAdapter = createNodeSqliteAdapter(sqliteInstance);
   setGlobalDb(dbAdapter);
 
-  // Apply migrations
+  // Apply schema migrations cleanly
   try {
     const migrationPath = path.resolve(__dirname, 'migrations', '0001_initial_schema.sql');
     if (fs.existsSync(migrationPath)) {
@@ -86,25 +127,36 @@ async function startServer() {
       ['asaas_wallet_id', 'TEXT']
     ]);
 
-    ensureColumns('service_providers', [
-      ['asaas_wallet_id', 'TEXT']
-    ]);
+    ensureColumns('service_providers', [['asaas_wallet_id', 'TEXT']]);
 
     ensureColumns('orders', [
       ['customer_cpf_cnpj', 'TEXT'],
       ['asaas_charge_id', 'TEXT'],
-      ['access_token', 'TEXT']
+      ['asaas_invoice_url', 'TEXT'],
+      ['access_token', 'TEXT'],
+      ['access_token_expires_at', 'DATETIME']
     ]);
 
-    ensureColumns('service_schedules', [
-      ['total_price', 'REAL']
-    ]);
+    ensureColumns('service_schedules', [['total_price', 'REAL']]);
 
     ensureColumns('users', [
+      ['cpf_cnpj', 'TEXT'],
+      ['email_verified', 'INTEGER DEFAULT 0'],
       ['two_factor_enabled', 'INTEGER DEFAULT 0'],
       ['two_factor_secret', 'TEXT'],
-      ['two_factor_backup_codes', 'TEXT']
+      ['two_factor_backup_codes', 'TEXT'],
+      ['terms_accepted_at', 'DATETIME'],
+      ['terms_version', 'TEXT'],
+      ['privacy_version', 'TEXT']
     ]);
+
+    // Upgrade legacy auth_state table (value_json -> value) if present
+    try {
+      const authStateCols = (sqliteInstance.prepare('PRAGMA table_info(auth_state)').all() as any[]).map(c => c.name);
+      if (authStateCols.length > 0 && !authStateCols.includes('value')) {
+        sqliteInstance.exec('DROP TABLE IF EXISTS auth_state;');
+      }
+    } catch {}
 
     sqliteInstance.exec(`
       CREATE TABLE IF NOT EXISTS password_resets (
@@ -123,15 +175,23 @@ async function startServer() {
         expires_at INTEGER NOT NULL
       );
     `);
+
+    // Clear legacy synthetic placeholders if still untouched from old seeds
+    try {
+      sqliteInstance.exec(`
+        UPDATE platform_settings SET value = '' WHERE key = 'official_whatsapp' AND value = '(94) 99123-4567';
+        UPDATE platform_settings SET value = '' WHERE key = 'pix_key' AND value IN ('financeiro@shopdacidade.com.br', 'financeiro@shopcarajas.com.br');
+        UPDATE platform_settings SET value = '' WHERE key = 'pix_beneficiary' AND value IN ('SHOP DA CIDADE LTDA', 'SHOP CARAJAS LTDA');
+      `);
+    } catch {}
   } catch (migErr) {
     console.warn('[Shop da Cidade] Migration execution note:', migErr);
   }
 
-  // Seed database if needed (idempotent)
   try {
     await seedDatabase(dbAdapter);
   } catch (seedErr) {
-    console.warn('[Shop Carajás] Database seed note:', seedErr);
+    console.warn('[Shop da Cidade] Database seed note:', seedErr);
   }
 
   const uploadsDir = path.resolve(dataDir, 'uploads');
@@ -139,9 +199,13 @@ async function startServer() {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
 
-  // Serve locally uploaded media files in dev/Node server mode
+  // Serve locally uploaded media files (disallow SVG or path traversal)
   app.get('/api/media/*', (req: Request, res: Response) => {
     const relKey = req.path.replace(/^\/api\/media\//, '');
+    if (!relKey || /\.svg$/i.test(relKey)) {
+      res.status(404).send('Media not found');
+      return;
+    }
     const resolved = path.resolve(uploadsDir, relKey);
     if (!resolved.startsWith(uploadsDir + path.sep) || !fs.existsSync(resolved)) {
       res.status(404).send('Media not found');
@@ -181,6 +245,13 @@ async function startServer() {
           query: queryObj,
           headers: headersObj,
           body: req.body,
+          isHttps: req.headers['x-forwarded-proto'] === 'https' || req.secure,
+          origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+          host: typeof req.headers['x-forwarded-host'] === 'string'
+            ? req.headers['x-forwarded-host']
+            : typeof req.headers.host === 'string'
+            ? req.headers.host
+            : undefined,
           saveLocalMedia
         },
         dbAdapter
@@ -192,14 +263,18 @@ async function startServer() {
         }
       }
 
+      if (Array.isArray(apiRes.setCookies) && apiRes.setCookies.length > 0) {
+        res.setHeader('Set-Cookie', apiRes.setCookies);
+      }
+
       res.status(apiRes.status).json(apiRes.data);
     } catch (err: any) {
       console.error('Server API error:', err);
-      res.status(500).json({ error: 'Erro no servidor', details: err?.message });
+      res.status(500).json({ error: 'Erro interno no servidor.' });
     }
   });
 
-  // Mount Vite or static files
+  // Mount Vite or production static files (real 404 for unknown non-HTML extensions)
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -209,17 +284,31 @@ async function startServer() {
       },
       appType: 'spa'
     });
+    app.use((req: Request, res: Response, next) => {
+      const lastSeg = req.path.split('/').pop() || '';
+      const hasUnknownExt = /\.[a-zA-Z0-9]{1,8}$/.test(lastSeg) && !/\.(html?|js|ts|tsx|jsx|css|png|jpg|jpeg|webp|svg|ico|woff2?|json|txt|xml|webmanifest)$/i.test(lastSeg);
+      if (hasUnknownExt && !req.path.startsWith('/@')) {
+        res.status(404).send('Not Found');
+        return;
+      }
+      next();
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
+      const lastSeg = req.path.split('/').pop() || '';
+      if (/\.[a-zA-Z0-9]{1,8}$/.test(lastSeg) && !/\.html?$/i.test(lastSeg)) {
+        res.status(404).send('Not Found');
+        return;
+      }
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Shop Carajás] Dev Server online on http://0.0.0.0:${PORT} (Canaã dos Carajás - PA)`);
+    console.log(`[Shop da Cidade] Server online on http://0.0.0.0:${PORT} (Canaã dos Carajás - PA)`);
   });
 }
 

@@ -52,6 +52,8 @@ import { playNewOrderChime } from '../utils/audioAlert';
 import { DAY_NAMES, DEFAULT_WEEKLY_SCHEDULE, parseStoreSchedule, WeeklySchedule } from '../utils/storeSchedule';
 import { Product, Store, SubOrder } from '../worker/types';
 import { SubscriptionPlansPanel } from '../components/SubscriptionPlansPanel';
+import { TwoFactorGate } from '../components/TwoFactorGate';
+import { validatePasswordStrengthClient } from '../utils/validators';
 
 interface MerchantDashboardProps {
   onNavigate: (view: string, param?: string) => void;
@@ -118,7 +120,7 @@ function compressAndResizeImage(file: File, maxWidth: number, maxHeight: number,
 }
 
 export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate }) => {
-  const { user, openAuthModal } = useAuth();
+  const { user, openAuthModal, refreshUser, logout } = useAuth();
   const [store, setStore] = useState<Store | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<SubOrder[]>([]);
@@ -137,7 +139,17 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   const [weeklySchedule, setWeeklySchedule] = useState<WeeklySchedule>(DEFAULT_WEEKLY_SCHEDULE);
   const [neighborhoodFees, setNeighborhoodFees] = useState<Record<string, string>>({});
 
-  // 2FA state for Merchant
+  // In-page Receipt Print & WhatsApp Notification Modals (no window.open)
+  const [printingOrder, setPrintingOrder] = useState<any | null>(null);
+  const [whatsAppModal, setWhatsAppModal] = useState<{
+    orderCode: string;
+    storeName: string;
+    message: string;
+    waHref: string;
+  } | null>(null);
+  const [copiedWhatsAppMsg, setCopiedWhatsAppMsg] = useState(false);
+
+  // 2FA state for Merchant (Setup & Device Rotation)
   const [is2FAModalOpen, setIs2FAModalOpen] = useState(false);
   const [twoFactorSetupData, setTwoFactorSetupData] = useState<{
     secret: string;
@@ -152,11 +164,23 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [copiedBackupCodes, setCopiedBackupCodes] = useState(false);
 
-  // Disable 2FA modal
-  const [isDisable2FAModalOpen, setIsDisable2FAModalOpen] = useState(false);
-  const [disablePassword, setDisablePassword] = useState('');
-  const [isDisabling2FA, setIsDisabling2FA] = useState(false);
-  const [disable2FAError, setDisable2FAError] = useState<string | null>(null);
+  const [rotSetup, setRotSetup] = useState<{
+    secret: string;
+    qr_code_data_url: string;
+    backup_codes: string[];
+  } | null>(null);
+  const [rotPassword, setRotPassword] = useState('');
+  const [rotCurrentTotp, setRotCurrentTotp] = useState('');
+  const [rotNewCode, setRotNewCode] = useState('');
+  const [rotLoading, setRotLoading] = useState(false);
+  const [rotFeedback, setRotFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Merchant password update state
+  const [pwCurrent, setPwCurrent] = useState('');
+  const [pwNew, setPwNew] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [pwLoading, setPwLoading] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Product modal
   const [isProdModalOpen, setIsProdModalOpen] = useState(false);
@@ -286,8 +310,12 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   };
 
   useEffect(() => {
-    loadMerchantData();
-  }, []);
+    if (user && ['lojista', 'admin', 'superadmin'].includes(user.role) && user.two_factor_enabled) {
+      loadMerchantData();
+    } else {
+      setIsLoading(false);
+    }
+  }, [user]);
 
   // Real-time polling for new incoming orders every 20 seconds with audio chime
   useEffect(() => {
@@ -323,65 +351,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   };
 
   const handlePrintOrder = (order: any) => {
-    const printWindow = window.open('', '_blank', 'width=450,height=600');
-    if (!printWindow) return;
-    const storeName = store?.name || 'Shop da Cidade';
-    const orderCode = order.sub_order_code || order.id;
-    const dateFormatted = new Date(order.created_at).toLocaleString('pt-BR');
-
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>Comanda #${orderCode}</title>
-          <style>
-            @page { size: 80mm auto; margin: 0; }
-            body { font-family: monospace; font-size: 12px; margin: 8px; color: #000; width: 72mm; }
-            .center { text-align: center; }
-            .bold { font-weight: bold; }
-            .dashed { border-top: 1px dashed #000; margin: 6px 0; }
-            table { width: 100%; border-collapse: collapse; font-size: 11px; }
-          </style>
-        </head>
-        <body>
-          <div class="center bold" style="font-size: 14px;">${storeName}</div>
-          <div class="center">Shop da Cidade • Canaã dos Carajás - PA</div>
-          <div class="dashed"></div>
-          <div><strong>PEDIDO: #${orderCode}</strong></div>
-          <div>Data/Hora: ${dateFormatted}</div>
-          <div>Status: ${order.status.toUpperCase()}</div>
-          <div class="dashed"></div>
-          <div class="bold">VALORES:</div>
-          <div style="display:flex; justify-content:space-between; margin-top: 4px;">
-            <span>Subtotal Produtos:</span>
-            <span>R$ ${(order.store_subtotal || 0).toFixed(2)}</span>
-          </div>
-          <div style="display:flex; justify-content:space-between;">
-            <span>Taxa de Entrega:</span>
-            <span>R$ ${(order.delivery_fee || 0).toFixed(2)}</span>
-          </div>
-          <div class="dashed"></div>
-          <div style="display:flex; justify-content:space-between; font-size: 13px; font-weight: bold;">
-            <span>TOTAL:</span>
-            <span>R$ ${((order.store_subtotal || 0) + (order.delivery_fee || 0)).toFixed(2)}</span>
-          </div>
-          <div style="display:flex; justify-content:space-between; font-size: 11px; margin-top: 4px;">
-            <span>Líquido Loja:</span>
-            <span>R$ ${(order.store_net_amount || 0).toFixed(2)}</span>
-          </div>
-          <div class="dashed"></div>
-          <div class="center" style="font-size: 10px; margin-top: 10px;">
-            Agradecemos a sua preferência!<br/>
-            Shop da Cidade • Canaã dos Carajás
-          </div>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => {
-      printWindow.print();
-    }, 250);
+    setPrintingOrder(order);
   };
 
   const handleNotifyWhatsApp = (order: any) => {
@@ -389,13 +359,18 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
     const orderCode = order.sub_order_code || order.id;
     const total = formatBRL((order.store_subtotal || 0) + (order.delivery_fee || 0));
     const statusLabel = order.status === 'preparing' ? 'Em Preparo' : order.status === 'out_for_delivery' ? 'Saiu para Entrega' : 'Recebido';
-    const text = encodeURIComponent(
+    const message =
       `Olá! Aqui é da loja *${storeName}* pelo Shop da Cidade (Canaã dos Carajás).\n` +
       `Seu pedido *#${orderCode}* no valor total de *${total}* foi atualizado!\n` +
       `Status atual: *${statusLabel}*.\n` +
-      `Estamos cuidando de tudo com carinho para você!`
-    );
-    window.open(`https://wa.me/?text=${text}`, '_blank');
+      `Estamos cuidando de tudo com carinho para você!`;
+    setCopiedWhatsAppMsg(false);
+    setWhatsAppModal({
+      orderCode,
+      storeName,
+      message,
+      waHref: `https://wa.me/?text=${encodeURIComponent(message)}`
+    });
   };
 
   const handleCallVainabag = async (orderId: string) => {
@@ -556,10 +531,9 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
         })
       });
       setTwoFactorSuccess(res.message || 'Verificação em Duas Etapas ativada com sucesso!');
-      setTimeout(() => {
-        setIs2FAModalOpen(false);
-        window.location.reload();
-      }, 2000);
+      setIs2FAModalOpen(false);
+      await refreshUser();
+      await loadMerchantData();
     } catch (err: any) {
       setTwoFactorError(err?.message || 'Código incorreto. Verifique o relógio do seu celular e tente novamente.');
     } finally {
@@ -567,22 +541,82 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
     }
   };
 
-  const handleDisable2FA = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!disablePassword) return;
-    setIsDisabling2FA(true);
-    setDisable2FAError(null);
+  const handleStart2FARotation = async () => {
+    setRotLoading(true);
+    setRotFeedback(null);
     try {
-      await apiRequest('/api/auth/2fa/disable', {
-        method: 'POST',
-        body: JSON.stringify({ password: disablePassword })
-      });
-      setIsDisable2FAModalOpen(false);
-      window.location.reload();
+      const res = await apiRequest<{
+        secret: string;
+        qr_code_data_url: string;
+        backup_codes: string[];
+      }>('/api/auth/2fa/setup');
+      setRotSetup(res);
     } catch (err: any) {
-      setDisable2FAError(err?.message || 'Senha incorreta.');
+      setRotFeedback({ type: 'error', message: err?.message || 'Não foi possível iniciar a rotação do 2FA.' });
     } finally {
-      setIsDisabling2FA(false);
+      setRotLoading(false);
+    }
+  };
+
+  const handleConfirm2FARotation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rotSetup) return;
+    setRotLoading(true);
+    setRotFeedback(null);
+    try {
+      await apiRequest('/api/auth/2fa/rotate', {
+        method: 'POST',
+        body: JSON.stringify({
+          password: rotPassword,
+          current_totp: rotCurrentTotp,
+          new_secret: rotSetup.secret,
+          new_code: rotNewCode,
+          new_backup_codes: rotSetup.backup_codes
+        })
+      });
+      setRotSetup(null);
+      setRotPassword('');
+      setRotCurrentTotp('');
+      setRotNewCode('');
+      setRotFeedback({ type: 'success', message: 'Aparelho autenticador atualizado com segurança!' });
+      await refreshUser();
+    } catch (err: any) {
+      setRotFeedback({ type: 'error', message: err?.message || 'Falha ao validar código atual, senha ou novo código.' });
+    } finally {
+      setRotLoading(false);
+    }
+  };
+
+  const handleChangeMerchantPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwFeedback(null);
+    if (pwNew !== pwConfirm) {
+      setPwFeedback({ type: 'error', message: 'A nova senha e a confirmação não coincidem.' });
+      return;
+    }
+    const strength = validatePasswordStrengthClient(pwNew);
+    if (!strength.valid) {
+      setPwFeedback({ type: 'error', message: strength.error || 'Senha muito fraca.' });
+      return;
+    }
+    setPwLoading(true);
+    try {
+      const res = await apiRequest<{ success: boolean; message: string }>('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: pwCurrent,
+          new_password: pwNew,
+          confirm_password: pwConfirm
+        })
+      });
+      setPwCurrent('');
+      setPwNew('');
+      setPwConfirm('');
+      setPwFeedback({ type: 'success', message: res.message || 'Senha atualizada com sucesso!' });
+    } catch (err: any) {
+      setPwFeedback({ type: 'error', message: err?.message || 'Erro ao alterar senha.' });
+    } finally {
+      setPwLoading(false);
     }
   };
 
@@ -631,6 +665,21 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
           </button>
         </div>
       </div>
+    );
+  }
+
+  // Mandatory 2FA Gate for Merchants & Admins
+  if (['lojista', 'admin', 'superadmin'].includes(user.role) && !user.two_factor_enabled) {
+    return (
+      <TwoFactorGate
+        roleLabel="Lojista"
+        userEmail={user.email}
+        onActivated={async () => {
+          await refreshUser();
+          await loadMerchantData();
+        }}
+        onLogout={logout}
+      />
     );
   }
 
@@ -1180,7 +1229,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
             <input
               type="file"
               ref={logoInputRef}
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp"
               className="hidden"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
@@ -1208,7 +1257,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
             <input
               type="file"
               ref={bannerInputRef}
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp"
               className="hidden"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
@@ -1336,7 +1385,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                           type="url"
                           value={settingsForm.logo_url}
                           onChange={e => setSettingsForm({ ...settingsForm, logo_url: e.target.value })}
-                          placeholder="https://exemplo.com/minha-logo.png"
+                          placeholder="https://... (JPG, PNG ou WebP)"
                           className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
                         />
                         {settingsForm.logo_url && (
@@ -1469,7 +1518,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                       type="url"
                       value={settingsForm.banner_url}
                       onChange={e => setSettingsForm({ ...settingsForm, banner_url: e.target.value })}
-                      placeholder="https://exemplo.com/banner-loja.jpg"
+                      placeholder="https://... (JPG, PNG ou WebP)"
                       className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
                     />
                     {settingsForm.banner_url && (
@@ -1971,7 +2020,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
       {activeTab === 'security' && (
         <div className="space-y-6 max-w-3xl animate-in fade-in duration-200">
           {/* 2FA Protection Card */}
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-6">
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className={`p-3 rounded-2xl ${user?.two_factor_enabled ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600'}`}>
@@ -1979,10 +2028,10 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                 </div>
                 <div>
                   <h3 className="text-base font-black text-slate-900 tracking-tight">
-                    Autenticação em Duas Etapas (2FA TOTP)
+                    Autenticação em Duas Etapas (2FA Obrigatório)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Padrão bancário internacional compatível com Google Authenticator, Authy e Microsoft Authenticator.
+                    Compatível com Google Authenticator, Authy e Microsoft Authenticator. Contas de lojista mantêm 2FA ativo permanentemente.
                   </p>
                 </div>
               </div>
@@ -1992,70 +2041,168 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                   ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                   : 'bg-amber-100 text-amber-800 border border-amber-200'
               }`}>
-                {user?.two_factor_enabled ? 'Protegido com 2FA' : 'Não Ativado'}
+                {user?.two_factor_enabled ? 'Protegido com 2FA' : 'Pendente'}
               </span>
             </div>
 
+            {rotFeedback && (
+              <div className={`p-3.5 rounded-2xl border text-xs font-bold ${
+                rotFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              }`}>
+                {rotFeedback.message}
+              </div>
+            )}
+
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-2">
               <p className="font-semibold text-slate-800">
-                {user?.two_factor_enabled
-                  ? 'Sua conta de lojista está blindada. Mesmo que alguém descubra a sua senha, não conseguirá acessar seu painel sem o código temporário de 6 dígitos gerado no seu celular.'
-                  : 'Ative o 2FA para proteger seus produtos, preços, pedidos e dados bancários da loja em Canaã dos Carajás. Ao fazer login, será solicitado um código dinâmico gerado no seu smartphone.'}
+                Sua conta de lojista exige código TOTP de 6 dígitos para proteger produtos, pedidos e recebimentos. Caso troque de celular, faça a rotação segura abaixo.
               </p>
               <div className="flex items-center gap-2 text-slate-500 text-[11px]">
                 <Check className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Bloqueio anti-força-bruta automático após 5 tentativas incorretas (15 minutos).</span>
+                <span>Bloqueio automático após 5 tentativas incorretas por 15 minutos.</span>
               </div>
               <div className="flex items-center gap-2 text-slate-500 text-[11px]">
                 <Check className="w-3.5 h-3.5 text-emerald-600" />
-                <span>8 códigos de emergência descartáveis caso você fique sem celular.</span>
+                <span>Códigos reserva de uso único gerados a cada vinculação.</span>
               </div>
             </div>
 
-            <div>
-              {user?.two_factor_enabled ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDisablePassword('');
-                    setDisable2FAError(null);
-                    setIsDisable2FAModalOpen(true);
-                  }}
-                  className="px-5 py-2.5 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs transition cursor-pointer flex items-center gap-2 shadow-xs"
-                >
-                  <ShieldAlert className="w-4 h-4 text-rose-600" />
-                  <span>Desativar Verificação em Duas Etapas</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleOpen2FASetup}
-                  className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition cursor-pointer flex items-center gap-2 shadow-md active:scale-95"
-                >
-                  <Key className="w-4 h-4" />
-                  <span>Configurar 2FA no Celular (Escanear QR Code)</span>
-                </button>
-              )}
-            </div>
+            {!user?.two_factor_enabled ? (
+              <button
+                type="button"
+                onClick={handleOpen2FASetup}
+                className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition cursor-pointer flex items-center gap-2 shadow-md"
+              >
+                <Key className="w-4 h-4" />
+                <span>Configurar 2FA no Celular (Escanear QR Code)</span>
+              </button>
+            ) : !rotSetup ? (
+              <button
+                type="button"
+                disabled={rotLoading}
+                onClick={handleStart2FARotation}
+                className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition cursor-pointer flex items-center gap-2 shadow-xs disabled:opacity-50"
+              >
+                <Key className="w-4 h-4 text-amber-400" />
+                <span>{rotLoading ? 'Gerando nova chave...' : 'Trocar / Rotacionar Aparelho Autenticador'}</span>
+              </button>
+            ) : (
+              <form onSubmit={handleConfirm2FARotation} className="space-y-4 p-4 rounded-2xl border border-slate-200 bg-slate-50 text-xs">
+                <div className="flex flex-col sm:flex-row gap-4 items-center">
+                  <img
+                    src={rotSetup.qr_code_data_url}
+                    alt="Novo QR Code 2FA"
+                    className="w-40 h-40 rounded-2xl bg-white p-2 border border-slate-200 shrink-0"
+                  />
+                  <div className="space-y-2 flex-1 min-w-0">
+                    <p className="font-bold text-slate-800">1. Escaneie o novo QR Code no autenticador do celular novo:</p>
+                    <code className="block p-2 rounded-lg bg-white border border-slate-200 font-mono text-[11px] break-all text-slate-800">
+                      {rotSetup.secret}
+                    </code>
+                    <p className="text-[11px] text-slate-500">
+                      Novos códigos reserva serão gerados e os antigos serão substituídos.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="password"
+                    required
+                    value={rotPassword}
+                    onChange={e => setRotPassword(e.target.value)}
+                    placeholder="Senha atual"
+                    className="px-3 py-2.5 rounded-xl bg-white border border-slate-200"
+                  />
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={rotCurrentTotp}
+                    onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Código 2FA atual"
+                    className="px-3 py-2.5 rounded-xl bg-white border border-slate-200 font-mono"
+                  />
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={rotNewCode}
+                    onChange={e => setRotNewCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Novo código 2FA"
+                    className="px-3 py-2.5 rounded-xl bg-white border border-slate-200 font-mono"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    disabled={rotLoading}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {rotLoading ? 'Validando...' : 'Confirmar Novo Autenticador'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRotSetup(null)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
 
-          {/* Cryptography & Session Card */}
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-3">
-            <h4 className="font-bold text-sm text-slate-900">Camadas Ativas de Segurança no Painel</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
-                <span className="font-bold text-slate-800 block">Hash PBKDF2</span>
-                <p className="text-slate-500 text-[11px]">Sua senha nunca é armazenada em texto plano; usa salt exclusivo.</p>
+          {/* Password Update Card */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+            <h4 className="font-bold text-sm text-slate-900">Alterar Senha de Acesso</h4>
+            {pwFeedback && (
+              <div className={`p-3 rounded-xl border text-xs font-bold ${
+                pwFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              }`}>
+                {pwFeedback.message}
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
-                <span className="font-bold text-slate-800 block">Anti-Brute Force</span>
-                <p className="text-slate-500 text-[11px]">Limite rígido de requisições por IP e conta de lojista.</p>
+            )}
+            <form onSubmit={handleChangeMerchantPassword} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <input
+                type="password"
+                required
+                value={pwCurrent}
+                onChange={e => setPwCurrent(e.target.value)}
+                placeholder="Senha atual"
+                className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200"
+              />
+              <input
+                type="password"
+                required
+                minLength={10}
+                value={pwNew}
+                onChange={e => setPwNew(e.target.value)}
+                placeholder="Nova senha (10+ caract., A-z, 0-9)"
+                className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200"
+              />
+              <input
+                type="password"
+                required
+                minLength={10}
+                value={pwConfirm}
+                onChange={e => setPwConfirm(e.target.value)}
+                placeholder="Confirmar nova senha"
+                className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200"
+              />
+              <div className="sm:col-span-3">
+                <button
+                  type="submit"
+                  disabled={pwLoading}
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {pwLoading ? 'Atualizando senha...' : 'Atualizar Senha (encerra sessões antigas)'}
+                </button>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
-                <span className="font-bold text-slate-800 block">Sessão Segura</span>
-                <p className="text-slate-500 text-[11px]">Tokens criptográficos efêmeros com renovação transparente.</p>
-              </div>
-            </div>
+            </form>
           </div>
         </div>
       )}
@@ -2209,66 +2356,120 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
         </div>
       )}
 
-      {/* DISABLE 2FA MODAL FOR MERCHANT */}
-      {isDisable2FAModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in duration-200">
-          <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-800 shadow-2xl p-6 text-white relative">
-            <button
-              onClick={() => setIsDisable2FAModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+      {/* IN-PAGE PRINTABLE RECEIPT MODAL */}
+      {printingOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 text-slate-900 space-y-4">
+            <div className="flex items-center justify-between print:hidden">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <Printer className="w-4 h-4 text-amber-600" />
+                Comanda do Pedido #{printingOrder.sub_order_code || printingOrder.id}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPrintingOrder(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-            <div className="flex items-center gap-3 mb-4">
-              <div className="p-3 rounded-2xl bg-rose-500/10 text-rose-400">
-                <ShieldAlert className="w-6 h-6" />
+            <div className="p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 font-mono text-xs space-y-2">
+              <div className="text-center font-bold text-sm">{store.name}</div>
+              <div className="text-center text-[11px] text-slate-500">Shop da Cidade • Canaã dos Carajás - PA</div>
+              <div className="border-t border-dashed border-slate-300 my-2" />
+              <div><strong>PEDIDO:</strong> #{printingOrder.sub_order_code || printingOrder.id}</div>
+              <div><strong>DATA:</strong> {new Date(printingOrder.created_at).toLocaleString('pt-BR')}</div>
+              <div><strong>STATUS:</strong> {String(printingOrder.status || '').toUpperCase()}</div>
+              <div className="border-t border-dashed border-slate-300 my-2" />
+              <div className="flex justify-between">
+                <span>Subtotal Produtos:</span>
+                <span>{formatBRL(printingOrder.store_subtotal || 0)}</span>
               </div>
-              <div>
-                <h3 className="text-base font-bold text-white tracking-tight">Desativar 2FA</h3>
-                <p className="text-xs text-slate-400">Confirme sua senha de acesso</p>
+              <div className="flex justify-between">
+                <span>Taxa de Entrega:</span>
+                <span>{formatBRL(printingOrder.delivery_fee || 0)}</span>
+              </div>
+              <div className="border-t border-dashed border-slate-300 my-2" />
+              <div className="flex justify-between font-bold text-sm">
+                <span>TOTAL:</span>
+                <span>{formatBRL((printingOrder.store_subtotal || 0) + (printingOrder.delivery_fee || 0))}</span>
+              </div>
+              <div className="flex justify-between text-[11px] text-slate-600">
+                <span>Líquido Loja:</span>
+                <span>{formatBRL(printingOrder.store_net_amount || 0)}</span>
               </div>
             </div>
 
-            {disable2FAError && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-medium">
-                {disable2FAError}
-              </div>
-            )}
+            <div className="flex items-center justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => setPrintingOrder(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Imprimir Comanda
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-            <form onSubmit={handleDisable2FA} className="space-y-4 text-xs">
-              <p className="text-slate-300">
-                Para desativar a autenticação em duas etapas, confirme a sua senha cadastrada:
-              </p>
-              <div>
-                <label className="block text-slate-400 mb-1">Senha atual:</label>
-                <input
-                  type="password"
-                  required
-                  autoFocus
-                  value={disablePassword}
-                  onChange={e => setDisablePassword(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-rose-400"
-                />
-              </div>
+      {/* IN-PAGE WHATSAPP NOTIFICATION MODAL */}
+      {whatsAppModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 text-slate-900 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <MessageCircle className="w-4 h-4 text-emerald-600" />
+                Notificar Cliente sobre #{whatsAppModal.orderCode}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setWhatsAppModal(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsDisable2FAModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold cursor-pointer transition"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isDisabling2FA || !disablePassword}
-                  className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-bold cursor-pointer transition"
-                >
-                  {isDisabling2FA ? 'Desativando...' : 'Confirmar e Desativar'}
-                </button>
-              </div>
-            </form>
+            <textarea
+              readOnly
+              rows={5}
+              value={whatsAppModal.message}
+              className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 font-sans"
+            />
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(whatsAppModal.message).catch(() => {});
+                  setCopiedWhatsAppMsg(true);
+                  setTimeout(() => setCopiedWhatsAppMsg(false), 2000);
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedWhatsAppMsg ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedWhatsAppMsg ? 'Copiado!' : 'Copiar Mensagem'}
+              </button>
+              <a
+                href={whatsAppModal.waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Abrir no WhatsApp
+              </a>
+            </div>
           </div>
         </div>
       )}

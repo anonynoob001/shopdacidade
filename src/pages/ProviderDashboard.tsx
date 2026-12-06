@@ -6,8 +6,11 @@ import {
   CheckCircle2,
   Clock,
   Crown,
+  KeyRound,
+  Lock,
   MessageSquare,
   Phone,
+  RefreshCw,
   Save,
   Send,
   ShieldCheck,
@@ -16,21 +19,22 @@ import {
   X
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { TwoFactorGate } from '../components/TwoFactorGate';
+import { SubscriptionPlansPanel } from '../components/SubscriptionPlansPanel';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, formatBRL, formatDateBR } from '../services/api';
 import { QuoteRequest, ServiceProvider, ServiceSchedule } from '../worker/types';
-import { SubscriptionPlansPanel } from '../components/SubscriptionPlansPanel';
 
 interface ProviderDashboardProps {
   onNavigate: (view: string, param?: string) => void;
 }
 
 export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate }) => {
-  const { user } = useAuth();
+  const { user, logout, refreshUser, openAuthModal } = useAuth();
   const [provider, setProvider] = useState<ServiceProvider | null>(null);
   const [quotes, setQuotes] = useState<QuoteRequest[]>([]);
   const [schedules, setSchedules] = useState<ServiceSchedule[]>([]);
-  const [activeTab, setActiveTab] = useState<'quotes' | 'schedules' | 'profile' | 'plans'>('quotes');
+  const [activeTab, setActiveTab] = useState<'quotes' | 'schedules' | 'profile' | 'plans' | 'security'>('quotes');
   const [isLoading, setIsLoading] = useState(true);
 
   // Proposal modal
@@ -55,6 +59,13 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
   const [profileSaveMsg, setProfileSaveMsg] = useState('');
   const [providerFeedback, setProviderFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [proposalError, setProposalError] = useState<string | null>(null);
+
+  // 2FA device rotation state
+  const [rotSetup, setRotSetup] = useState<{ secret: string; qr_code_data_url: string; backup_codes: string[] } | null>(null);
+  const [rotPassword, setRotPassword] = useState('');
+  const [rotCurrentTotp, setRotCurrentTotp] = useState('');
+  const [rotNewCode, setRotNewCode] = useState('');
+  const [rotLoading, setRotLoading] = useState(false);
 
   const loadData = async () => {
     setIsLoading(true);
@@ -109,8 +120,16 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
   };
 
   useEffect(() => {
+    if (!user) {
+      setIsLoading(false);
+      return;
+    }
+    if (!user.two_factor_enabled) {
+      setIsLoading(false);
+      return;
+    }
     loadData();
-  }, []);
+  }, [user?.id, user?.two_factor_enabled]);
 
   const handleOpenProposal = (quote: QuoteRequest) => {
     setActiveQuote(quote);
@@ -160,6 +179,79 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
     }
   };
 
+  const handleStart2FARotation = async () => {
+    setRotLoading(true);
+    setProviderFeedback(null);
+    try {
+      const res = await apiRequest<{ secret: string; qr_code_data_url: string; backup_codes: string[] }>('/api/auth/2fa/setup');
+      setRotSetup(res);
+    } catch (err: any) {
+      setProviderFeedback({ type: 'error', message: err?.message || 'Erro ao iniciar troca de autenticador.' });
+    } finally {
+      setRotLoading(false);
+    }
+  };
+
+  const handleConfirm2FARotation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rotSetup) return;
+    setRotLoading(true);
+    setProviderFeedback(null);
+    try {
+      await apiRequest('/api/auth/2fa/rotate', {
+        method: 'POST',
+        body: JSON.stringify({
+          password: rotPassword,
+          current_totp: rotCurrentTotp,
+          new_secret: rotSetup.secret,
+          new_code: rotNewCode,
+          new_backup_codes: rotSetup.backup_codes
+        })
+      });
+      setRotSetup(null);
+      setRotPassword('');
+      setRotCurrentTotp('');
+      setRotNewCode('');
+      setProviderFeedback({ type: 'success', message: 'Dispositivo autenticador 2FA atualizado com segurança!' });
+      await refreshUser();
+    } catch (err: any) {
+      setProviderFeedback({ type: 'error', message: err?.message || 'Não foi possível atualizar o 2FA.' });
+    } finally {
+      setRotLoading(false);
+    }
+  };
+
+  if (!user) {
+    return (
+      <div className="max-w-xl mx-auto py-20 px-4 text-center space-y-4">
+        <Lock className="w-12 h-12 text-slate-300 mx-auto" />
+        <h2 className="text-xl font-bold text-slate-900">Acesso Restrito ao Prestador</h2>
+        <p className="text-xs text-slate-500">Entre com sua conta de prestador de serviços para gerenciar orçamentos e agendamentos.</p>
+        <button
+          type="button"
+          onClick={() => openAuthModal('login')}
+          className="px-6 py-2.5 rounded-xl bg-teal-600 text-white font-bold text-xs cursor-pointer"
+        >
+          Entrar na Conta
+        </button>
+      </div>
+    );
+  }
+
+  if (!user.two_factor_enabled) {
+    return (
+      <TwoFactorGate
+        roleLabel="Prestador de Serviços"
+        userEmail={user.email}
+        onActivated={async () => {
+          await refreshUser();
+          await loadData();
+        }}
+        onLogout={logout}
+      />
+    );
+  }
+
   if (!provider && !isLoading) {
     return (
       <div className="max-w-xl mx-auto py-20 px-4 text-center space-y-4">
@@ -167,8 +259,9 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
         <h2 className="text-xl font-bold text-slate-900">Perfil de prestador não configurado</h2>
         <p className="text-xs text-slate-500">Cadastre seus serviços para receber pedidos de orçamento em Canaã.</p>
         <button
+          type="button"
           onClick={() => onNavigate('partner-register')}
-          className="px-6 py-2.5 rounded-xl bg-teal-600 text-white font-bold text-xs"
+          className="px-6 py-2.5 rounded-xl bg-teal-600 text-white font-bold text-xs cursor-pointer"
         >
           Cadastrar Meus Serviços
         </button>
@@ -229,6 +322,7 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
           Dados & Recebimento Asaas
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('plans')}
           className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
             activeTab === 'plans' ? 'border-teal-600 text-teal-700' : 'border-transparent hover:text-slate-900'
@@ -236,6 +330,16 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
         >
           <Crown className="w-4 h-4" />
           Plano & Destaque
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('security')}
+          className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
+            activeTab === 'security' ? 'border-teal-600 text-teal-700' : 'border-transparent hover:text-slate-900'
+          }`}
+        >
+          <KeyRound className="w-4 h-4" />
+          Segurança (2FA)
         </button>
       </div>
 
@@ -416,7 +520,7 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
                 type="text"
                 value={profileForm.phone}
                 onChange={e => setProfileForm(p => ({ ...p, phone: e.target.value }))}
-                placeholder="(94) 99123-4567"
+                placeholder="(94) 99999-9999"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900"
               />
             </div>
@@ -427,7 +531,7 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
                 type="text"
                 value={profileForm.whatsapp}
                 onChange={e => setProfileForm(p => ({ ...p, whatsapp: e.target.value }))}
-                placeholder="(94) 99123-4567"
+                placeholder="(94) 99999-9999"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900"
               />
             </div>
@@ -492,6 +596,96 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
       {activeTab === 'plans' && (
         <div className="max-w-4xl">
           <SubscriptionPlansPanel onPlanActivated={loadData} />
+        </div>
+      )}
+
+      {/* TAB: MANDATORY 2FA SECURITY & DEVICE ROTATION */}
+      {activeTab === 'security' && (
+        <div className="max-w-2xl bg-white rounded-2xl border border-slate-200 p-6 space-y-5 text-xs shadow-xs">
+          <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-600">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-slate-900">Autenticação em Duas Etapas (2FA Obrigatório)</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Sua conta de prestador está protegida por 2FA. Se trocar de celular, faça a rotação abaixo.
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+              ATIVO
+            </span>
+          </div>
+
+          {!rotSetup ? (
+            <button
+              type="button"
+              onClick={handleStart2FARotation}
+              disabled={rotLoading}
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${rotLoading ? 'animate-spin' : ''}`} />
+              Trocar / Rotacionar Aparelho Autenticador
+            </button>
+          ) : (
+            <form onSubmit={handleConfirm2FARotation} className="space-y-4">
+              <div className="flex flex-col sm:flex-row gap-4 items-center p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <img src={rotSetup.qr_code_data_url} alt="Novo QR Code 2FA" className="w-36 h-36 rounded-xl bg-white p-1.5 border border-slate-200" />
+                <div className="space-y-2 flex-1">
+                  <p className="font-bold text-slate-800">Escaneie o novo QR Code e confirme abaixo:</p>
+                  <code className="block p-2 rounded-lg bg-white border border-slate-200 font-mono text-[11px] break-all">
+                    {rotSetup.secret}
+                  </code>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  type="password"
+                  required
+                  value={rotPassword}
+                  onChange={e => setRotPassword(e.target.value)}
+                  placeholder="Senha atual"
+                  className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200"
+                />
+                <input
+                  type="text"
+                  required
+                  maxLength={6}
+                  value={rotCurrentTotp}
+                  onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Código 2FA atual"
+                  className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono"
+                />
+                <input
+                  type="text"
+                  required
+                  maxLength={6}
+                  value={rotNewCode}
+                  onChange={e => setRotNewCode(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Novo código 2FA"
+                  className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono"
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={rotLoading}
+                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Confirmar Novo Autenticador
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRotSetup(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       )}
 

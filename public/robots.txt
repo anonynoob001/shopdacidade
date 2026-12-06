@@ -1,0 +1,17 @@
+User-agent: *
+Allow: /
+Allow: /lojas
+Allow: /loja/
+Allow: /servicos
+Allow: /prestador/
+Allow: /termos
+Allow: /privacidade
+Allow: /regras-taxas
+Disallow: /painel
+Disallow: /painel/
+Disallow: /api/
+Disallow: /pedido/
+Disallow: /pedidos
+Disallow: /carrinho
+
+Sitemap: https://shopdacidade.pages.dev/sitemap.xml

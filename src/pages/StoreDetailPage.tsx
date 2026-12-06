@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle,
   Clock,
+  Lock,
   MapPin,
   Megaphone,
   MessageCircle,
@@ -19,6 +20,7 @@ import {
   X
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { apiRequest, formatBRL, formatDateBR } from '../services/api';
 import { getStoreStatus } from '../utils/storeSchedule';
@@ -33,6 +35,7 @@ type StoreTab = 'shop' | 'products' | 'categories';
 type SortMode = 'popular' | 'recent' | 'promo' | 'price_asc' | 'price_desc';
 
 export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onNavigate }) => {
+  const { user, openAuthModal } = useAuth();
   const { addItem, totalItemCount, grandTotal } = useCart();
 
   const [store, setStore] = useState<Store | null>(null);
@@ -40,6 +43,8 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
   const [reviews, setReviews] = useState<Review[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [revealedContact, setRevealedContact] = useState<{ phone?: string | null; whatsapp?: string | null } | null>(null);
+  const [revealingContact, setRevealingContact] = useState(false);
 
   // Shopee-inspired navigation, search, category & sort state
   const [activeTab, setActiveTab] = useState<StoreTab>('products');
@@ -54,6 +59,7 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
     async function loadStore() {
       setIsLoading(true);
       setError(null);
+      setRevealedContact(null);
       try {
         const res = await apiRequest<{ store: Store; products: Product[]; reviews: Review[] }>(`/api/stores/${storeSlug}`);
         setStore(res.store);
@@ -67,6 +73,24 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
     }
     loadStore();
   }, [storeSlug]);
+
+  const handleRevealContact = async () => {
+    if (!user) {
+      openAuthModal('login');
+      return;
+    }
+    setRevealingContact(true);
+    try {
+      const res = await apiRequest<{ phone?: string | null; whatsapp?: string | null }>(
+        `/api/public/contact-reveal?type=store&id=${encodeURIComponent(storeSlug)}`
+      );
+      setRevealedContact(res);
+    } catch {
+      openAuthModal('login');
+    } finally {
+      setRevealingContact(false);
+    }
+  };
 
   const handleCopyStoreLink = () => {
     const storeUrl = typeof window !== 'undefined' ? `${window.location.origin}/loja/${storeSlug}` : '';
@@ -198,6 +222,9 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
 
   const storeStatus = getStoreStatus(store);
   const isOpen = storeStatus.isOpen;
+  const effectiveWhatsapp = revealedContact?.whatsapp || store.whatsapp;
+  const effectivePhone = revealedContact?.phone || store.phone;
+  const contactRequiresLogin = Boolean((store as any).contact_requires_login) && !revealedContact;
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--theme-page-bg)] text-[var(--theme-text-primary)] font-sans selection:bg-[var(--theme-primary)] selection:text-[var(--theme-primary-text)] transition-colors">
@@ -346,9 +373,9 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
 
             {/* Right Compact Stacked Action Buttons */}
             <div className="flex flex-col gap-1.5 shrink-0">
-              {store.whatsapp && (
+              {effectiveWhatsapp ? (
                 <a
-                  href={`https://wa.me/55${store.whatsapp.replace(/\D/g, '')}?text=Olá,%20vi%20sua%20loja%20no%20Shop%20da%20Cidade%20e%20gostaria%20de%20atendimento.`}
+                  href={`https://wa.me/55${effectiveWhatsapp.replace(/\D/g, '')}?text=Olá,%20vi%20sua%20loja%20no%20Shop%20da%20Cidade%20e%20gostaria%20de%20atendimento.`}
                   target="_blank"
                   rel="noreferrer"
                   style={{
@@ -360,7 +387,21 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
                   <MessageCircle className="w-3.5 h-3.5" />
                   <span>WhatsApp</span>
                 </a>
-              )}
+              ) : contactRequiresLogin ? (
+                <button
+                  type="button"
+                  onClick={handleRevealContact}
+                  disabled={revealingContact}
+                  style={{
+                    backgroundColor: 'var(--theme-accent)',
+                    color: 'var(--theme-accent-text)'
+                  }}
+                  className="px-3 py-1.5 rounded-lg hover:brightness-110 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{revealingContact ? 'Carregando...' : user ? 'Ver WhatsApp' : 'Entrar p/ Contato'}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={handleCopyStoreLink}
@@ -678,14 +719,23 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
               <p className="text-xs text-[var(--theme-text-secondary)] leading-relaxed">{store.description}</p>
               <div className="pt-2 text-xs text-[var(--theme-text-secondary)] flex flex-wrap gap-4">
                 <span>
-                  <strong className="text-[var(--theme-text-primary)]">Endereço:</strong>{' '}
+                  <strong className="text-[var(--theme-text-primary)]">Localização:</strong>{' '}
                   {store.street ? `${store.street}, ${store.number || 'S/N'} - ` : ''}Bairro {store.neighborhood}, Canaã dos Carajás
                 </span>
-                {store.phone && (
+                {effectivePhone ? (
                   <span>
-                    <strong className="text-[var(--theme-text-primary)]">Telefone:</strong> {store.phone}
+                    <strong className="text-[var(--theme-text-primary)]">Telefone:</strong> {effectivePhone}
                   </span>
-                )}
+                ) : contactRequiresLogin ? (
+                  <button
+                    type="button"
+                    onClick={handleRevealContact}
+                    className="inline-flex items-center gap-1 font-bold text-[var(--theme-primary)] underline cursor-pointer"
+                  >
+                    <Lock className="w-3 h-3" />
+                    {user ? 'Revelar telefone/WhatsApp' : 'Entrar para ver contato completo'}
+                  </button>
+                ) : null}
               </div>
             </div>
           </div>
@@ -923,15 +973,15 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
-              {store.phone && (
+              {effectivePhone && (
                 <span className="inline-flex items-center gap-1.5">
                   <Phone style={{ color: 'var(--theme-accent)' }} className="w-3.5 h-3.5" />
-                  {store.phone}
+                  {effectivePhone}
                 </span>
               )}
-              {store.whatsapp && (
+              {effectiveWhatsapp ? (
                 <a
-                  href={`https://wa.me/55${store.whatsapp.replace(/\D/g, '')}`}
+                  href={`https://wa.me/55${effectiveWhatsapp.replace(/\D/g, '')}`}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 text-emerald-400 font-bold hover:underline"
@@ -939,7 +989,16 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
                   <MessageCircle className="w-3.5 h-3.5" />
                   Atendimento WhatsApp
                 </a>
-              )}
+              ) : contactRequiresLogin ? (
+                <button
+                  type="button"
+                  onClick={handleRevealContact}
+                  className="inline-flex items-center gap-1.5 text-amber-300 font-bold hover:underline cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  {user ? 'Revelar WhatsApp da Loja' : 'Entre na sua conta para ver o contato'}
+                </button>
+              ) : null}
             </div>
           </div>
 

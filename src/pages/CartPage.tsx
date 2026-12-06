@@ -1,10 +1,9 @@
-// Shop Carajás - Multi-Store Shopping Cart & Checkout Page
+// Shop da Cidade - Multi-Store Cart & Hosted Checkout (No Raw Card Data, Server Pricing & Legal Transparency)
 import {
   AlertCircle,
   ArrowLeft,
-  CheckCircle,
+  Clock,
   CreditCard,
-  MapPin,
   Minus,
   Plus,
   QrCode,
@@ -14,19 +13,20 @@ import {
   Trash2,
   Truck
 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { FreeShippingProgressBar } from '../components/FreeShippingProgressBar';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { apiRequest, CANAA_NEIGHBORHOODS, formatBRL } from '../services/api';
-import { FreeShippingProgressBar } from '../components/FreeShippingProgressBar';
+import { isValidCpfOrCnpjClient, isValidPhoneBRClient, maskCpfCnpjInput, maskPhoneBRInput } from '../utils/validators';
 
 interface CartPageProps {
   onNavigate: (view: string, param?: string) => void;
 }
 
 export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
-  const { user, openAuthModal } = useAuth();
-  const { items, groups, totalItemCount, totalProductsAmount, totalDeliveryAmount, grandTotal, updateQuantity, removeItem, clearCart } = useCart();
+  const { user } = useAuth();
+  const { items, groups, totalItemCount, totalProductsAmount, totalDeliveryAmount, updateQuantity, removeItem, clearCart } = useCart();
 
   const [deliveryType, setDeliveryType] = useState<'delivery' | 'pickup'>('delivery');
   const [paymentMethod, setPaymentMethod] = useState<'pix' | 'delivery_cash' | 'delivery_card' | 'credit_card'>('pix');
@@ -35,7 +35,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
   const [customerName, setCustomerName] = useState(user?.name || '');
   const [customerEmail, setCustomerEmail] = useState(user?.email || '');
   const [customerPhone, setCustomerPhone] = useState(user?.phone || '');
-  const [customerCpfCnpj, setCustomerCpfCnpj] = useState('');
+  const [customerCpfCnpj, setCustomerCpfCnpj] = useState(user?.cpf_cnpj || '');
 
   // Shipping address
   const [street, setStreet] = useState('');
@@ -46,25 +46,33 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
 
-  // Online Credit Card fields (when paymentMethod === 'credit_card')
-  const [cardHolderName, setCardHolderName] = useState('');
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardExpiryMonth, setCardExpiryMonth] = useState('');
-  const [cardExpiryYear, setCardExpiryYear] = useState('');
-  const [cardCcv, setCardCcv] = useState('');
+  // Installments for Asaas Hosted Checkout
   const [installments, setInstallments] = useState(1);
+
+  // Legal/delivery notice from server
+  const [deliveryDeadlineText, setDeliveryDeadlineText] = useState('');
+  const [cancellationPolicyText, setCancellationPolicyText] = useState('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Sync user info if user logs in
-  React.useEffect(() => {
+  useEffect(() => {
     if (user) {
       if (!customerName) setCustomerName(user.name);
       if (!customerEmail) setCustomerEmail(user.email);
-      if (!customerPhone && user.phone) setCustomerPhone(user.phone);
+      if (!customerPhone && user.phone) setCustomerPhone(maskPhoneBRInput(user.phone));
+      if (!customerCpfCnpj && user.cpf_cnpj) setCustomerCpfCnpj(maskCpfCnpjInput(user.cpf_cnpj));
     }
   }, [user]);
+
+  useEffect(() => {
+    apiRequest<{ legal?: { deliveryDeadlineText?: string; cancellationPolicyText?: string } }>('/api/public/legal')
+      .then(res => {
+        if (res?.legal?.deliveryDeadlineText) setDeliveryDeadlineText(res.legal.deliveryDeadlineText);
+        if (res?.legal?.cancellationPolicyText) setCancellationPolicyText(res.legal.cancellationPolicyText);
+      })
+      .catch(() => {});
+  }, []);
 
   if (items.length === 0) {
     return (
@@ -84,6 +92,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
         </p>
         <div className="pt-2">
           <button
+            type="button"
             onClick={() => onNavigate('stores')}
             style={{
               backgroundColor: 'var(--theme-primary)',
@@ -105,24 +114,20 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
     e.preventDefault();
     setError(null);
 
-    if (!customerName || !customerEmail || !customerPhone) {
-      setError('Por favor preencha nome, e-mail e telefone para contato.');
+    if (!customerName.trim() || !customerEmail.trim() || !isValidPhoneBRClient(customerPhone)) {
+      setError('Informe nome completo, e-mail válido e telefone/WhatsApp brasileiro com DDD.');
       return;
     }
 
-    if (deliveryType === 'delivery' && (!street || !neighborhood)) {
-      setError('Por favor preencha o endereço completo com rua e bairro em Canaã dos Carajás.');
+    if (deliveryType === 'delivery' && (!street.trim() || !neighborhood)) {
+      setError('Preencha o endereço completo com rua e bairro em Canaã dos Carajás.');
       return;
     }
 
     const cpfDigits = customerCpfCnpj.replace(/\D/g, '');
-    if (paymentMethod === 'credit_card') {
-      if (cpfDigits.length !== 11 && cpfDigits.length !== 14) {
-        setError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para pagamento com cartão online.');
-        return;
-      }
-      if (!cardHolderName.trim() || cardNumber.replace(/\D/g, '').length < 13 || !cardExpiryMonth || !cardExpiryYear || cardCcv.length < 3) {
-        setError('Preencha corretamente todos os dados do cartão de crédito.');
+    if (paymentMethod === 'credit_card' || cpfDigits.length > 0) {
+      if (!isValidCpfOrCnpjClient(cpfDigits)) {
+        setError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.');
         return;
       }
     }
@@ -130,48 +135,35 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
     setIsSubmitting(true);
     try {
       const payload = {
-        customer_name: customerName,
-        customer_email: customerEmail,
+        customer_name: customerName.trim(),
+        customer_email: customerEmail.trim().toLowerCase(),
         customer_phone: customerPhone,
         customer_cpf_cnpj: cpfDigits || undefined,
         delivery_type: deliveryType,
         shipping_address: deliveryType === 'delivery' ? {
-          street,
-          number: number || 'S/N',
+          street: street.trim(),
+          number: number.trim() || 'S/N',
           neighborhood,
           zip_code: zipCode.replace(/\D/g, '') || '68537000',
-          complement,
-          reference_point: reference,
+          complement: complement.trim(),
+          reference_point: reference.trim(),
           city: 'Canaã dos Carajás',
           state: 'PA'
         } : null,
         payment_method: paymentMethod,
-        credit_card: paymentMethod === 'credit_card' ? {
-          holderName: cardHolderName.trim(),
-          number: cardNumber.replace(/\D/g, ''),
-          expiryMonth: cardExpiryMonth.padStart(2, '0'),
-          expiryYear: cardExpiryYear.length === 2 ? `20${cardExpiryYear}` : cardExpiryYear,
-          ccv: cardCcv.trim()
-        } : undefined,
         installments: paymentMethod === 'credit_card' ? installments : 1,
         items: items.map(it => ({
           product_id: it.product_id,
           quantity: it.quantity,
           selected_variation: it.selected_variation
         })),
-        notes
+        notes: notes.trim() || undefined
       };
 
-      const res = await apiRequest<{ success: boolean; orderCode: string; orderId: string; accessToken?: string }>('/api/orders', {
+      const res = await apiRequest<{ success: boolean; orderCode: string; orderId: string }>('/api/orders', {
         method: 'POST',
         body: JSON.stringify(payload)
       });
-
-      if (res.accessToken) {
-        try {
-          sessionStorage.setItem(`order_token_${res.orderCode}`, res.accessToken);
-        } catch {}
-      }
 
       clearCart();
       onNavigate('order-confirmation', res.orderCode);
@@ -186,6 +178,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
     <div className="max-w-7xl mx-auto px-4 py-8 space-y-8">
       <div>
         <button
+          type="button"
           onClick={() => onNavigate('home')}
           className="text-xs font-semibold text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)] flex items-center gap-1 mb-2 cursor-pointer"
         >
@@ -196,7 +189,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
         </h1>
         {groups.length > 1 && (
           <p className="text-xs text-amber-700 bg-amber-50 p-2.5 rounded-xl border border-amber-200 mt-2 max-w-2xl">
-            <strong>Aviso de Multi-Lojas:</strong> Seu carrinho contém itens de {groups.length} lojas diferentes. Cada loja receberá seu subpedido separadamente para preparação e entrega.
+            <strong>Aviso de Multi-Lojas:</strong> Seu carrinho contém itens de {groups.length} lojas diferentes. Cada loja receberá seu subpedido separadamente.
           </p>
         )}
       </div>
@@ -209,9 +202,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
       )}
 
       <form onSubmit={handleCheckout} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left Column: Cart items grouped by store + Delivery details */}
         <div className="lg:col-span-7 space-y-6">
-          {/* Store Groups */}
           <div className="space-y-4">
             {groups.map(group => (
               <div
@@ -222,7 +213,6 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 }}
                 className="rounded-2xl border p-5 space-y-4 shadow-xs"
               >
-                {/* Store header */}
                 <div style={{ borderColor: 'var(--theme-card-border)' }} className="flex items-center justify-between pb-3 border-b">
                   <div className="flex items-center gap-2">
                     <div
@@ -251,16 +241,14 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                   </div>
                 </div>
 
-                {/* Free Shipping Motivator Progress Bar */}
                 {deliveryType === 'delivery' && (
                   <FreeShippingProgressBar
                     subtotal={group.subtotal}
-                    freeDeliveryMinimum={group.free_delivery_minimum || 150.00}
+                    freeDeliveryMinimum={group.free_delivery_minimum || 150.0}
                     storeName={group.store_name}
                   />
                 )}
 
-                {/* Items in this store */}
                 <div className="divide-y divide-slate-100">
                   {group.items.map(item => (
                     <div key={item.product_id} className="py-3 flex items-center gap-3">
@@ -276,7 +264,6 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                         </div>
                       </div>
 
-                      {/* Quantity selector */}
                       <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg p-1 bg-slate-50">
                         <button
                           type="button"
@@ -338,7 +325,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 }`}
               >
                 <span>Entrega no Endereço</span>
-                <span className="text-[11px] font-normal text-slate-500">Motoboy ou entrega própria em Canaã</span>
+                <span className="text-[11px] font-normal text-slate-500">Entrega local em Canaã dos Carajás</span>
               </button>
 
               <button
@@ -355,7 +342,6 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
               </button>
             </div>
 
-            {/* Address fields if delivery */}
             {deliveryType === 'delivery' && (
               <div className="space-y-3 pt-2 text-xs">
                 <div className="grid grid-cols-3 gap-3">
@@ -424,19 +410,29 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                       type="text"
                       value={reference}
                       onChange={e => setReference(e.target.value)}
-                      placeholder="Próximo à padaria, igreja, praça, etc."
+                      placeholder="Próximo à padaria, igreja, praça..."
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
               </div>
             )}
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1 text-xs">Observações do Pedido (opcional)</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
+                placeholder="Ex: troco para R$ 50, interfone não funciona..."
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
           </div>
         </div>
 
         {/* Right Column: Customer Info, Payment method & Order summary */}
         <div className="lg:col-span-5 space-y-6">
-          {/* Customer identification */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4 shadow-xs text-xs">
             <h3 className="font-bold text-sm text-slate-900">Dados do Comprador</h3>
             <div>
@@ -446,7 +442,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 required
                 value={customerName}
                 onChange={e => setCustomerName(e.target.value)}
-                placeholder="Seu nome"
+                placeholder="Seu nome completo"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -457,8 +453,8 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                   type="text"
                   required
                   value={customerPhone}
-                  onChange={e => setCustomerPhone(e.target.value)}
-                  placeholder="(94) 99123-4567"
+                  onChange={e => setCustomerPhone(maskPhoneBRInput(e.target.value))}
+                  placeholder="(94) 99999-9999"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -470,7 +466,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                   type="text"
                   required={paymentMethod === 'credit_card'}
                   value={customerCpfCnpj}
-                  onChange={e => setCustomerCpfCnpj(e.target.value)}
+                  onChange={e => setCustomerCpfCnpj(maskCpfCnpjInput(e.target.value))}
                   placeholder="000.000.000-00"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
                 />
@@ -483,7 +479,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 required
                 value={customerEmail}
                 onChange={e => setCustomerEmail(e.target.value)}
-                placeholder="email@exemplo.com"
+                placeholder="seunome@email.com"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -536,81 +532,26 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 <div className="flex items-center gap-2.5">
                   <CreditCard style={{ color: 'var(--theme-primary)' }} className="w-4 h-4" />
                   <div>
-                    <span className="font-bold text-[var(--theme-text-primary)] block">Cartão de Crédito Online (até 12x)</span>
-                    <span className="text-[10px] text-[var(--theme-text-secondary)]">Aprovação online segura via Asaas com split automático</span>
+                    <span className="font-bold text-[var(--theme-text-primary)] block">Cartão de Crédito Online (Checkout Asaas)</span>
+                    <span className="text-[10px] text-[var(--theme-text-secondary)]">Ambiente criptografado externo do gateway Asaas (até 12x)</span>
                   </div>
                 </div>
                 <input type="radio" checked={paymentMethod === 'credit_card'} readOnly className="accent-[var(--theme-primary)]" />
               </label>
 
               {paymentMethod === 'credit_card' && (
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-slate-900">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Nome impresso no cartão *</label>
-                    <input
-                      type="text"
-                      required
-                      value={cardHolderName}
-                      onChange={e => setCardHolderName(e.target.value)}
-                      placeholder="NOME COMO NO CARTÃO"
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
-                    />
+                <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 space-y-2.5 text-slate-900">
+                  <div className="flex items-start gap-2 text-[11px] text-blue-950 leading-relaxed">
+                    <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                    <span>
+                      Por segurança, <strong>os dados do seu cartão não são digitados aqui</strong>. Ao confirmar o pedido, você receberá o link do ambiente oficial Asaas para concluir o pagamento.
+                    </span>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Número do Cartão *</label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={19}
-                      value={cardNumber}
-                      onChange={e => setCardNumber(e.target.value)}
-                      placeholder="0000 0000 0000 0000"
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
-                    />
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Mês *</label>
-                      <input
-                        type="text"
-                        required
-                        maxLength={2}
-                        value={cardExpiryMonth}
-                        onChange={e => setCardExpiryMonth(e.target.value.replace(/\D/g, ''))}
-                        placeholder="MM"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Ano *</label>
-                      <input
-                        type="text"
-                        required
-                        maxLength={4}
-                        value={cardExpiryYear}
-                        onChange={e => setCardExpiryYear(e.target.value.replace(/\D/g, ''))}
-                        placeholder="AAAA"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">CVV *</label>
-                      <input
-                        type="password"
-                        required
-                        maxLength={4}
-                        value={cardCcv}
-                        onChange={e => setCardCcv(e.target.value.replace(/\D/g, ''))}
-                        placeholder="123"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Parcelamento</label>
+                    <label className="block font-semibold text-slate-700 mb-1">Parcelamento desejado</label>
                     <select
                       value={installments}
-                      onChange={e => setInstallments(parseInt(e.target.value) || 1)}
+                      onChange={e => setInstallments(parseInt(e.target.value, 10) || 1)}
                       className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
                     >
                       {[1, 2, 3, 4, 5, 6, 10, 12].map(n => (
@@ -639,7 +580,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                   <CreditCard className="w-4 h-4 text-[var(--theme-text-primary)]" />
                   <div>
                     <span className="font-bold text-[var(--theme-text-primary)] block">Cartão na Entrega / Retirada</span>
-                    <span className="text-[10px] text-[var(--theme-text-secondary)]">Pague na maquininha do entregador ou balcão</span>
+                    <span className="text-[10px] text-[var(--theme-text-secondary)]">Pague na maquininha ao receber</span>
                   </div>
                 </div>
                 <input type="radio" checked={paymentMethod === 'delivery_card'} readOnly className="accent-[var(--theme-primary)]" />
@@ -687,10 +628,17 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 </span>
               </div>
               <div className="pt-3 border-t border-white/10 flex justify-between items-baseline">
-                <span className="text-sm font-bold text-white">Total a pagar:</span>
+                <span className="text-sm font-bold text-white">Total calculado no servidor:</span>
                 <span style={{ color: 'var(--theme-accent)' }} className="text-xl font-black">{formatBRL(finalTotal)}</span>
               </div>
             </div>
+
+            {deliveryDeadlineText && (
+              <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-slate-300 flex items-start gap-2">
+                <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span><strong>Prazo estimado:</strong> {deliveryDeadlineText}</span>
+              </div>
+            )}
 
             <button
               type="submit"
@@ -704,9 +652,12 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
               {isSubmitting ? 'Gerando Pedido...' : 'Confirmar e Fechar Pedido'}
             </button>
 
-            <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-400">
-              <ShieldCheck style={{ color: 'var(--theme-primary)' }} className="w-3.5 h-3.5" />
-              <span>Compra 100% segura pelo Shop da Cidade — Canaã dos Carajás</span>
+            <div className="space-y-1 text-[10px] text-slate-400 text-center">
+              <div className="flex items-center justify-center gap-1.5">
+                <ShieldCheck style={{ color: 'var(--theme-primary)' }} className="w-3.5 h-3.5" />
+                <span>Valores validados pelo servidor — proteção contra adulteração</span>
+              </div>
+              {cancellationPolicyText && <p>{cancellationPolicyText}</p>}
             </div>
           </div>
         </div>

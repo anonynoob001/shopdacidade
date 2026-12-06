@@ -47,10 +47,13 @@ import {
   Wrench,
   X
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import React, { useEffect, useRef, useState } from 'react';
+import { TwoFactorGate } from '../components/TwoFactorGate';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_SITE_COLORS, useSiteTheme } from '../context/ThemeContext';
 import { apiRequest, formatBRL, formatDateBR, STORE_CATEGORIES, uploadImageToServer } from '../services/api';
+import { isValidPhoneBRClient, maskPhoneBRInput, validatePasswordStrengthClient } from '../utils/validators';
 import { AuditLog, PromotionalBanner, ServiceProvider, Store as StoreType, User } from '../worker/types';
 
 interface AdminDashboardProps {
@@ -427,7 +430,7 @@ const COLOR_CONTROL_GROUPS: Array<{
 ];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) => {
-  const { user, login, login2FA, logout } = useAuth();
+  const { user, login, login2FA, logout, refreshUser } = useAuth();
   const { settings: globalSiteSettings, updateSettingsState, refreshSettings: refreshGlobalTheme } = useSiteTheme();
   const siteLogoInputRef = useRef<HTMLInputElement | null>(null);
   const [isUploadingSiteLogo, setIsUploadingSiteLogo] = useState(false);
@@ -443,7 +446,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [usersTabError, setUsersTabError] = useState<string | null>(null);
   const [copiedResetCode, setCopiedResetCode] = useState(false);
 
-  // Admin Security & 2FA Gate State
+  // Admin Security, First-Run Setup, CAPTCHA & 2FA Gate State
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
@@ -452,6 +455,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [admin2FACode, setAdmin2FACode] = useState('');
   const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
   const [isAdminLoggingIn, setIsAdminLoggingIn] = useState(false);
+  const [adminCaptcha, setAdminCaptcha] = useState<{ captcha_id: string; question: string } | null>(null);
+  const [adminCaptchaAnswer, setAdminCaptchaAnswer] = useState('');
+  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
+  const [setupAdminName, setSetupAdminName] = useState('');
+  const [setupAdminEmail, setSetupAdminEmail] = useState('');
+  const [setupAdminPhone, setSetupAdminPhone] = useState('');
+  const [setupAdminPassword, setSetupAdminPassword] = useState('');
+  const [setupAdminConfirm, setSetupAdminConfirm] = useState('');
+  const [isCreatingFirstAdmin, setIsCreatingFirstAdmin] = useState(false);
+  const [setupAdminError, setSetupAdminError] = useState<string | null>(null);
 
   const [metrics, setMetrics] = useState<any>(null);
   const [usersList, setUsersList] = useState<User[]>([]);
@@ -531,10 +544,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [copiedBackupCodes, setCopiedBackupCodes] = useState(false);
 
-  const [isDisable2FAModalOpen, setIsDisable2FAModalOpen] = useState(false);
-  const [disablePassword, setDisablePassword] = useState('');
-  const [isDisabling2FA, setIsDisabling2FA] = useState(false);
-  const [disable2FAError, setDisable2FAError] = useState<string | null>(null);
+  // 2FA Device Rotation state (mandatory 2FA cannot be disabled by staff)
+  const [rotSetup, setRotSetup] = useState<{
+    secret: string;
+    qr_code_data_url: string;
+    backup_codes: string[];
+  } | null>(null);
+  const [rotPassword, setRotPassword] = useState('');
+  const [rotCurrentTotp, setRotCurrentTotp] = useState('');
+  const [rotNewCode, setRotNewCode] = useState('');
+  const [rotLoading, setRotLoading] = useState(false);
+  const [rotFeedback, setRotFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Vainabag test quote state
   const [vainabagTestResult, setVainabagTestResult] = useState<any>(null);
@@ -574,10 +594,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         })
       });
       setTwoFactorSuccess(res.message);
-      setTimeout(() => {
-        setIs2FAModalOpen(false);
-        window.location.reload();
-      }, 2500);
+      setIs2FAModalOpen(false);
+      await refreshUser();
+      await loadAdminData();
     } catch (err: any) {
       setTwoFactorError(err?.message || 'Código incorreto. Verifique o relógio do seu celular e tente novamente.');
     } finally {
@@ -585,22 +604,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     }
   };
 
-  const handleDisable2FA = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!disablePassword) return;
-    setIsDisabling2FA(true);
-    setDisable2FAError(null);
+  const handleStart2FARotation = async () => {
+    setRotLoading(true);
+    setRotFeedback(null);
     try {
-      await apiRequest('/api/auth/2fa/disable', {
-        method: 'POST',
-        body: JSON.stringify({ password: disablePassword })
-      });
-      setIsDisable2FAModalOpen(false);
-      window.location.reload();
+      const res = await apiRequest<{
+        secret: string;
+        qr_code_data_url: string;
+        backup_codes: string[];
+      }>('/api/auth/2fa/setup');
+      setRotSetup(res);
     } catch (err: any) {
-      setDisable2FAError(err?.message || 'Senha incorreta.');
+      setRotFeedback({ type: 'error', message: err?.message || 'Falha ao iniciar troca de autenticador.' });
     } finally {
-      setIsDisabling2FA(false);
+      setRotLoading(false);
+    }
+  };
+
+  const handleConfirm2FARotation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rotSetup) return;
+    setRotLoading(true);
+    setRotFeedback(null);
+    try {
+      await apiRequest('/api/auth/2fa/rotate', {
+        method: 'POST',
+        body: JSON.stringify({
+          password: rotPassword,
+          current_totp: rotCurrentTotp,
+          new_secret: rotSetup.secret,
+          new_code: rotNewCode,
+          new_backup_codes: rotSetup.backup_codes
+        })
+      });
+      setRotSetup(null);
+      setRotPassword('');
+      setRotCurrentTotp('');
+      setRotNewCode('');
+      setRotFeedback({ type: 'success', message: 'Aparelho autenticador atualizado com segurança!' });
+      await refreshUser();
+    } catch (err: any) {
+      setRotFeedback({ type: 'error', message: err?.message || 'Não foi possível atualizar o dispositivo 2FA.' });
+    } finally {
+      setRotLoading(false);
     }
   };
 
@@ -633,8 +679,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       setPasswordChangeStatus({ success: false, message: 'A nova senha e a confirmação não coincidem.' });
       return;
     }
-    if (newPassword.length < 6) {
-      setPasswordChangeStatus({ success: false, message: 'A nova senha deve ter no mínimo 6 caracteres.' });
+    const pwdCheck = validatePasswordStrengthClient(newPassword);
+    if (!pwdCheck.valid) {
+      setPasswordChangeStatus({ success: false, message: pwdCheck.error || 'A senha não atende aos critérios de segurança.' });
       return;
     }
     setIsChangingPassword(true);
@@ -642,7 +689,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     try {
       const res = await apiRequest<{ success: boolean; message: string }>('/api/auth/change-password', {
         method: 'POST',
-        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+          confirm_password: confirmPassword
+        })
       });
       setPasswordChangeStatus({ success: true, message: res.message || 'Senha alterada com sucesso!' });
       setCurrentPassword('');
@@ -839,38 +890,113 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
           commissionAmount: platformCut,
           commissionPercent: pct,
           pixCode,
-          pixQrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(pixCode)}`
+          pixQrCodeUrl: ''
         };
       });
+
+      const resolvedPixCode = res?.pixCode || '';
+      let localQrDataUrl = res?.pixQrCodeUrl || '';
+      if (!localQrDataUrl && resolvedPixCode) {
+        try {
+          localQrDataUrl = await QRCode.toDataURL(resolvedPixCode, { width: 240, margin: 1 });
+        } catch {
+          localQrDataUrl = '';
+        }
+      }
 
       setSimulatedCommissionResult({
         serviceAmount: amount,
         commissionPercent: pct,
         platformCut,
         partnerCut,
-        pixCode: res?.pixCode || '',
-        pixQrCodeUrl: res?.pixQrCodeUrl || `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(res?.pixCode || '')}`
+        pixCode: resolvedPixCode,
+        pixQrCodeUrl: localQrDataUrl
       });
     } finally {
       setSimulatingCommission(false);
     }
   };
 
+  const loadAdminCaptcha = async () => {
+    try {
+      const res = await apiRequest<{ captcha_id: string; question: string }>('/api/auth/captcha');
+      setAdminCaptcha(res);
+      setAdminCaptchaAnswer('');
+    } catch {
+      setAdminCaptcha(null);
+    }
+  };
+
+  const loadFirstAdminStatus = async () => {
+    try {
+      const res = await apiRequest<{ needsAdminSetup: boolean }>('/api/auth/first-admin-status');
+      setNeedsAdminSetup(Boolean(res?.needsAdminSetup));
+    } catch {
+      setNeedsAdminSetup(false);
+    }
+  };
+
+  const handleClaimFirstAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSetupAdminError(null);
+
+    if (!isValidPhoneBRClient(setupAdminPhone)) {
+      setSetupAdminError('Informe um telefone/WhatsApp brasileiro válido com DDD.');
+      return;
+    }
+    const pwdCheck = validatePasswordStrengthClient(setupAdminPassword);
+    if (!pwdCheck.valid) {
+      setSetupAdminError(pwdCheck.error || 'A senha deve atender aos requisitos mínimos.');
+      return;
+    }
+    if (setupAdminPassword !== setupAdminConfirm) {
+      setSetupAdminError('A senha e a confirmação não coincidem.');
+      return;
+    }
+
+    setIsCreatingFirstAdmin(true);
+    try {
+      await apiRequest('/api/auth/claim-admin', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: setupAdminName.trim(),
+          email: setupAdminEmail.trim().toLowerCase(),
+          phone: setupAdminPhone.trim(),
+          password: setupAdminPassword,
+          confirm_password: setupAdminConfirm
+        })
+      });
+      await refreshUser();
+      setNeedsAdminSetup(false);
+    } catch (err: any) {
+      setSetupAdminError(err?.message || 'Não foi possível criar a conta de administrador.');
+    } finally {
+      setIsCreatingFirstAdmin(false);
+    }
+  };
+
   const handleAdminLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAdminLoginError(null);
+    if (!adminCaptcha?.captcha_id || !adminCaptchaAnswer.trim()) {
+      setAdminLoginError('Resolva o desafio de verificação antes de entrar.');
+      return;
+    }
     setIsAdminLoggingIn(true);
     try {
-      const result = await login(adminEmail.trim(), adminPassword);
+      const result = await login(adminEmail.trim(), adminPassword, {
+        captcha_id: adminCaptcha.captcha_id,
+        captcha_answer: adminCaptchaAnswer.trim()
+      });
       if (result && 'twoFactorRequired' in result && result.twoFactorRequired && result.tempToken) {
         setAdminRequires2FA(true);
         setAdminTemp2FAToken(result.tempToken);
       } else {
-        // Logged in successfully, load admin data
-        await loadAdminData();
+        await refreshUser();
       }
     } catch (err: any) {
-      setAdminLoginError(err?.message || 'E-mail ou senha de administrador inválidos.');
+      setAdminLoginError(err?.message || 'E-mail, senha ou desafio inválidos.');
+      await loadAdminCaptcha();
     } finally {
       setIsAdminLoggingIn(false);
     }
@@ -883,7 +1009,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     setIsAdminLoggingIn(true);
     try {
       await login2FA(adminTemp2FAToken, admin2FACode.trim());
-      await loadAdminData();
+      await refreshUser();
     } catch (err: any) {
       setAdminLoginError(err?.message || 'Código de 2FA incorreto ou expirado. Tente novamente.');
     } finally {
@@ -893,9 +1019,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
   useEffect(() => {
     if (user && (user.role === 'admin' || user.role === 'superadmin')) {
-      loadAdminData();
+      if (user.two_factor_enabled) {
+        loadAdminData();
+      } else {
+        setIsLoading(false);
+      }
     } else {
       setIsLoading(false);
+      if (!user) {
+        loadFirstAdminStatus();
+        loadAdminCaptcha();
+      }
     }
   }, [user]);
 
@@ -1077,8 +1211,101 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     );
   }
 
-  // 2. Guard: No user is logged in — display high-security Administrative Login & 2FA Gate
+  // 2. Guard: No user is logged in — display First-Run Setup or Administrative Login & CAPTCHA Gate
   if (!user) {
+    if (needsAdminSetup) {
+      return (
+        <div className="min-h-[80vh] flex items-center justify-center px-4 py-12">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl space-y-5 text-white">
+            <div className="text-center space-y-2">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-black uppercase tracking-wider">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Configuração Inicial do Ambiente
+              </div>
+              <h2 className="text-lg font-black text-white">Criar Primeiro Super Administrador</h2>
+              <p className="text-xs text-slate-400">
+                Nenhum administrador foi configurado neste banco de dados. Cadastre o responsável principal e ative o 2FA na etapa seguinte.
+              </p>
+            </div>
+
+            {setupAdminError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{setupAdminError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleClaimFirstAdmin} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">Nome Completo *</label>
+                <input
+                  type="text"
+                  required
+                  value={setupAdminName}
+                  onChange={e => setSetupAdminName(e.target.value)}
+                  placeholder="Nome do administrador"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">E-mail Corporativo *</label>
+                <input
+                  type="email"
+                  required
+                  value={setupAdminEmail}
+                  onChange={e => setSetupAdminEmail(e.target.value)}
+                  placeholder="admin@seudominio.com.br"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">Telefone / WhatsApp com DDD *</label>
+                <input
+                  type="tel"
+                  required
+                  value={setupAdminPhone}
+                  onChange={e => setSetupAdminPhone(maskPhoneBRInput(e.target.value))}
+                  placeholder="(94) 99999-9999"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">Senha Forte (mín. 10 caracteres, A-z e 0-9) *</label>
+                <input
+                  type="password"
+                  required
+                  minLength={10}
+                  value={setupAdminPassword}
+                  onChange={e => setSetupAdminPassword(e.target.value)}
+                  placeholder="••••••••••"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">Confirmar Senha *</label>
+                <input
+                  type="password"
+                  required
+                  minLength={10}
+                  value={setupAdminConfirm}
+                  onChange={e => setSetupAdminConfirm(e.target.value)}
+                  placeholder="••••••••••"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isCreatingFirstAdmin}
+                className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black cursor-pointer disabled:opacity-50"
+              >
+                {isCreatingFirstAdmin ? 'Criando Administrador...' : 'Criar Conta e Configurar 2FA'}
+              </button>
+            </form>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-[80vh] flex items-center justify-center px-4 py-12">
         <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl space-y-6 text-white">
@@ -1099,7 +1326,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             <p className="text-xs text-slate-400">
               {adminRequires2FA
                 ? 'Digite o código de 6 dígitos gerado no Google Authenticator ou código de backup.'
-                : 'Insira suas credenciais corporativas autorizadas para entrar no painel central.'}
+                : 'Insira suas credenciais autorizadas para entrar no painel central.'}
             </p>
           </div>
 
@@ -1111,7 +1338,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             </div>
           )}
 
-          {/* Step 1: Email + Password */}
+          {/* Step 1: Email + Password + CAPTCHA */}
           {!adminRequires2FA ? (
             <form onSubmit={handleAdminLoginSubmit} className="space-y-4">
               <div className="space-y-1.5">
@@ -1151,6 +1378,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   >
                     {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-300">Verificação de Segurança</span>
+                  <button
+                    type="button"
+                    onClick={loadAdminCaptcha}
+                    className="text-[11px] text-amber-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Novo desafio
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-bold text-amber-300 shrink-0">
+                    {adminCaptcha?.question || 'Carregando...'}
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    inputMode="numeric"
+                    value={adminCaptchaAnswer}
+                    onChange={e => setAdminCaptchaAnswer(e.target.value)}
+                    placeholder="Resposta"
+                    className="flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-400"
+                  />
                 </div>
               </div>
 
@@ -1237,6 +1492,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
           </div>
         </div>
       </div>
+    );
+  }
+
+  // 3. Guard: Mandatory 2FA enrollment for Admins before opening dashboard
+  if (!user.two_factor_enabled) {
+    return (
+      <TwoFactorGate
+        roleLabel="Administrador"
+        userEmail={user.email}
+        onActivated={async () => {
+          await refreshUser();
+          await loadAdminData();
+        }}
+        onLogout={logout}
+      />
     );
   }
 
@@ -1480,8 +1750,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-start gap-2.5">
               <Server className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               <div>
-                <strong className="text-slate-800 block">Dica para Cloudflare Pages / Workers:</strong>
-                No painel da Cloudflare (<em>Settings → Environment Variables / Secrets</em>), defina a variável <code className="px-1 py-0.5 bg-white border border-slate-200 rounded font-mono text-[10px]">SECRETS_ENCRYPTION_KEY</code> (32+ caracteres aleatórios) para criptografia AES-256-GCM consistente no D1.
+                <strong className="text-slate-800 block">Chave de Criptografia do Ambiente:</strong>
+                Garanta que a chave mestra de criptografia esteja configurada nas variáveis secretas do provedor de hospedagem antes de ativar credenciais de pagamento em produção.
               </div>
             </div>
           </div>
@@ -1545,7 +1815,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   <input
                     ref={siteLogoInputRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    accept="image/png,image/jpeg,image/webp"
                     className="hidden"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
@@ -1577,7 +1847,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                     className="px-4 py-2 rounded-xl bg-[#0047F7] hover:bg-[#0038c7] text-white font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs disabled:opacity-60"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {isUploadingSiteLogo ? 'Enviando...' : 'Enviar Nova Logo (PNG/SVG/JPG)'}
+                    {isUploadingSiteLogo ? 'Enviando...' : 'Enviar Nova Logo (PNG/JPG/WebP)'}
                   </button>
                   <span className="text-[11px] text-slate-400">
                     Recomendado: PNG com fundo transparente (ex: 400x120px).
@@ -1981,8 +2251,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 <label className="block font-bold text-slate-700 mb-1">WhatsApp Oficial de Suporte</label>
                 <input
                   type="text"
-                  value={settings['official_whatsapp'] || '(94) 99123-4567'}
-                  onChange={e => setSettings({ ...settings, official_whatsapp: e.target.value })}
+                  value={settings['official_whatsapp'] || ''}
+                  onChange={e => setSettings({ ...settings, official_whatsapp: maskPhoneBRInput(e.target.value) })}
+                  placeholder="(94) 99999-9999"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
                 />
               </div>
@@ -2041,6 +2312,185 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 onChange={e => setSettings({ ...settings, default_commission_rate: e.target.value })}
                 className="w-full max-w-xs px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
               />
+            </div>
+          </div>
+
+          {/* Section: Identificação Jurídica, LGPD, Prazos & Transparência de Taxas */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-5">
+            <div>
+              <h3 className="text-base font-black text-slate-900 tracking-tight">
+                Identificação Jurídica, LGPD, Prazos &amp; Transparência de Taxas
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Campos exibidos publicamente no rodapé, Termos de Uso, Política de Privacidade e Regras de Taxas. Campos vazios aparecem como &ldquo;Pendente de preenchimento no Painel Admin&rdquo;.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Razão Social / Responsável Legal</label>
+                <input
+                  type="text"
+                  value={settings['legal_company_name'] || ''}
+                  onChange={e => setSettings({ ...settings, legal_company_name: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">CNPJ ou CPF do Controlador</label>
+                <input
+                  type="text"
+                  value={settings['legal_cnpj'] || ''}
+                  onChange={e => setSettings({ ...settings, legal_cnpj: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Endereço Comercial Completo</label>
+              <input
+                type="text"
+                value={settings['legal_address'] || ''}
+                onChange={e => setSettings({ ...settings, legal_address: e.target.value })}
+                placeholder="Pendente de preenchimento (Rua, nº, Bairro, Cidade - UF, CEP)"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Nome do Encarregado (DPO)</label>
+                <input
+                  type="text"
+                  value={settings['dpo_name'] || ''}
+                  onChange={e => setSettings({ ...settings, dpo_name: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">E-mail do Encarregado (DPO)</label>
+                <input
+                  type="email"
+                  value={settings['dpo_email'] || ''}
+                  onChange={e => setSettings({ ...settings, dpo_email: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Telefone / WhatsApp do DPO</label>
+                <input
+                  type="text"
+                  value={settings['dpo_phone'] || ''}
+                  onChange={e => setSettings({ ...settings, dpo_phone: maskPhoneBRInput(e.target.value) })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Versão dos Termos &amp; LGPD</label>
+                <input
+                  type="text"
+                  value={settings['legal_docs_version'] || ''}
+                  onChange={e => setSettings({ ...settings, legal_docs_version: e.target.value })}
+                  placeholder="Ex: 2.0"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Data de Vigência dos Termos</label>
+                <input
+                  type="text"
+                  value={settings['legal_effective_date'] || ''}
+                  onChange={e => setSettings({ ...settings, legal_effective_date: e.target.value })}
+                  placeholder="Pendente de preenchimento (DD/MM/AAAA)"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Split Automático Asaas</label>
+                <select
+                  value={settings['asaas_split_enabled'] || '0'}
+                  onChange={e => setSettings({ ...settings, asaas_split_enabled: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                >
+                  <option value="0">Pendente / Em breve (Desativado)</option>
+                  <option value="1">Ativo em Produção</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Taxa Pix Exibida</label>
+                <input
+                  type="text"
+                  value={settings['fee_pix_display'] || ''}
+                  onChange={e => setSettings({ ...settings, fee_pix_display: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Taxa Cartão Exibida</label>
+                <input
+                  type="text"
+                  value={settings['fee_card_display'] || ''}
+                  onChange={e => setSettings({ ...settings, fee_card_display: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Taxa de Saque Exibida</label>
+                <input
+                  type="text"
+                  value={settings['fee_withdrawal_display'] || ''}
+                  onChange={e => setSettings({ ...settings, fee_withdrawal_display: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Comissão Serviços (%)</label>
+                <input
+                  type="text"
+                  value={settings['service_commission_rate'] || ''}
+                  onChange={e => setSettings({ ...settings, service_commission_rate: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Prazos de Entrega / Política Local</label>
+                <textarea
+                  rows={2}
+                  value={settings['delivery_deadline_text'] || ''}
+                  onChange={e => setSettings({ ...settings, delivery_deadline_text: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Cancelamento e Direito de Arrependimento (CDC)</label>
+                <textarea
+                  rows={2}
+                  value={settings['cancellation_policy_text'] || ''}
+                  onChange={e => setSettings({ ...settings, cancellation_policy_text: e.target.value })}
+                  placeholder="Pendente de preenchimento"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
             </div>
           </div>
 
@@ -2143,7 +2593,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
           <form onSubmit={handlePasswordChange} className="space-y-3 text-xs max-w-md">
             <div>
-              <label className="block font-bold text-slate-700 mb-1">Senha Atual (Padrão inicial: 123456)</label>
+              <label className="block font-bold text-slate-700 mb-1">Senha Atual</label>
               <input
                 type="password"
                 required
@@ -2154,10 +2604,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               />
             </div>
             <div>
-              <label className="block font-bold text-slate-700 mb-1">Nova Senha (Mínimo 6 caracteres)</label>
+              <label className="block font-bold text-slate-700 mb-1">Nova Senha (mín. 10 caracteres, maiúscula, minúscula e número)</label>
               <input
                 type="password"
                 required
+                minLength={10}
                 value={newPassword}
                 onChange={e => setNewPassword(e.target.value)}
                 placeholder="Digite a nova senha segura"
@@ -2169,6 +2620,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               <input
                 type="password"
                 required
+                minLength={10}
                 value={confirmPassword}
                 onChange={e => setConfirmPassword(e.target.value)}
                 placeholder="Repita a nova senha"
@@ -2187,7 +2639,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
           </form>
         </div>
 
-        {/* 2FA Security Card */}
+        {/* 2FA Security Card (Mandatory + Rotation) */}
         <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4 max-w-3xl">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
@@ -2196,52 +2648,119 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               </div>
               <div>
                 <h3 className="text-base font-black text-slate-900 tracking-tight flex items-center gap-2">
-                  Autenticação em Dois Fatores (2FA / Google Authenticator)
+                  Autenticação em Dois Fatores (2FA Obrigatório)
                   {user?.two_factor_enabled ? (
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase tracking-wider">
-                      Ativo & Protegido
+                      Ativo &amp; Protegido
                     </span>
                   ) : (
                     <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black uppercase tracking-wider">
-                      Recomendado Ativar
+                      Obrigatório
                     </span>
                   )}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Proteja a conta de Super Administrador contra acessos indevidos exigindo um código de 6 dígitos gerado em aplicativo móvel (Google Authenticator, Authy ou Microsoft Authenticator) a cada login.
+                  Contas administrativas exigem 2FA ativo permanentemente. Caso troque de aparelho celular, realize a rotação segura abaixo.
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-2">
-            <p>
-              <strong>Como funciona:</strong> Ao ativar, você aponta a câmera do seu celular para escanear o QR Code no Google Authenticator. Mesmo se alguém descobrir sua senha, não conseguirá entrar sem o código dinâmico gerado no seu celular.
-            </p>
-            {user?.two_factor_enabled ? (
-              <div className="pt-2 flex items-center gap-3">
+          {rotFeedback && (
+            <div className={`p-3 rounded-xl border text-xs font-bold ${
+              rotFeedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
+            }`}>
+              {rotFeedback.message}
+            </div>
+          )}
+
+          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-3">
+            {!user?.two_factor_enabled ? (
+              <button
+                type="button"
+                onClick={handleOpen2FASetup}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-2 transition cursor-pointer shadow-sm"
+              >
+                <KeyRound className="w-4 h-4" />
+                Configurar 2FA com Aplicativo Authenticator
+              </button>
+            ) : !rotSetup ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-[11px] text-emerald-700 font-semibold">
+                  ✓ Conta administrativa protegida com TOTP e códigos reserva de uso único.
+                </span>
                 <button
                   type="button"
-                  onClick={() => { setDisablePassword(''); setDisable2FAError(null); setIsDisable2FAModalOpen(true); }}
-                  className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-bold text-xs transition cursor-pointer"
+                  disabled={rotLoading}
+                  onClick={handleStart2FARotation}
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                 >
-                  Desativar 2FA (Requer Senha)
+                  <RefreshCw className={`w-3.5 h-3.5 ${rotLoading ? 'animate-spin' : ''}`} />
+                  Trocar / Rotacionar Aparelho Autenticador
                 </button>
-                <span className="text-[11px] text-emerald-700 font-semibold">
-                  ✓ Sua conta está protegida com TOTP RFC 6238 e códigos reserva.
-                </span>
               </div>
             ) : (
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={handleOpen2FASetup}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-2 transition cursor-pointer shadow-sm"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  Configurar 2FA com Aplicativo Authenticator
-                </button>
-              </div>
+              <form onSubmit={handleConfirm2FARotation} className="space-y-4">
+                <div className="flex flex-col sm:flex-row gap-4 items-center">
+                  <img
+                    src={rotSetup.qr_code_data_url}
+                    alt="Novo QR Code 2FA"
+                    className="w-36 h-36 rounded-xl bg-white p-1.5 border border-slate-200 shrink-0"
+                  />
+                  <div className="space-y-2 flex-1 min-w-0">
+                    <p className="font-bold text-slate-800">Escaneie o novo QR Code e confirme com senha + código atual + novo código:</p>
+                    <code className="block p-2 rounded-lg bg-white border border-slate-200 font-mono text-[11px] break-all text-slate-800">
+                      {rotSetup.secret}
+                    </code>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="password"
+                    required
+                    value={rotPassword}
+                    onChange={e => setRotPassword(e.target.value)}
+                    placeholder="Senha atual"
+                    className="px-3 py-2 rounded-xl bg-white border border-slate-200"
+                  />
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={rotCurrentTotp}
+                    onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Código 2FA atual"
+                    className="px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono"
+                  />
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={rotNewCode}
+                    onChange={e => setRotNewCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Novo código 2FA"
+                    className="px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="submit"
+                    disabled={rotLoading}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {rotLoading ? 'Validando...' : 'Confirmar Novo Autenticador'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRotSetup(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         </div>
@@ -3434,74 +3953,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 <span className="text-xs">Gerando chaves criptográficas seguras...</span>
               </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: DESATIVAR 2FA */}
-      {isDisable2FAModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in duration-200">
-          <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-800 shadow-2xl p-6 text-white relative">
-            <button
-              onClick={() => setIsDisable2FAModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="flex items-center gap-3 mb-4">
-              <div className="p-3 rounded-2xl bg-rose-500/10 text-rose-400">
-                <AlertCircle className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white tracking-tight">
-                  Desativar Autenticação em Duas Etapas
-                </h3>
-                <p className="text-xs text-slate-400">Confirmação de segurança</p>
-              </div>
-            </div>
-
-            {disable2FAError && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-medium">
-                {disable2FAError}
-              </div>
-            )}
-
-            <form onSubmit={handleDisable2FA} className="space-y-4 text-xs">
-              <p className="text-slate-300">
-                Para confirmar a desativação do 2FA, por favor digite a sua senha atual de administrador:
-              </p>
-
-              <div>
-                <label className="block text-slate-300 font-bold mb-1">Senha de Acesso</label>
-                <input
-                  type="password"
-                  required
-                  autoFocus
-                  value={disablePassword}
-                  onChange={e => setDisablePassword(e.target.value)}
-                  placeholder="Digite sua senha atual"
-                  className="w-full px-3 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-rose-500"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsDisable2FAModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold transition cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isDisabling2FA || !disablePassword}
-                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black shadow-md transition disabled:opacity-50 cursor-pointer"
-                >
-                  {isDisabling2FA ? 'Desativando...' : 'Confirmar Desativação'}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

@@ -5,6 +5,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Lock,
   MapPin,
   MessageCircle,
   MessageSquare,
@@ -56,11 +57,14 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
   const [schedSubmitting, setSchedSubmitting] = useState(false);
   const [schedSuccessMsg, setSchedSuccessMsg] = useState<string | null>(null);
   const [schedError, setSchedError] = useState<string | null>(null);
+  const [revealedContact, setRevealedContact] = useState<{ phone?: string | null; whatsapp?: string | null } | null>(null);
+  const [revealingContact, setRevealingContact] = useState(false);
 
   useEffect(() => {
     async function loadData() {
       setIsLoading(true);
       setError(null);
+      setRevealedContact(null);
       try {
         const res = await apiRequest<{ provider: ServiceProvider; reviews: Review[] }>(`/api/services/providers/${providerSlug}`);
         setProvider(res.provider);
@@ -73,6 +77,24 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
     }
     loadData();
   }, [providerSlug]);
+
+  const handleRevealProviderContact = async () => {
+    if (!user) {
+      openAuthModal('login');
+      return;
+    }
+    setRevealingContact(true);
+    try {
+      const res = await apiRequest<{ phone?: string | null; whatsapp?: string | null }>(
+        `/api/public/contact-reveal?type=provider&id=${encodeURIComponent(providerSlug)}`
+      );
+      setRevealedContact(res);
+    } catch {
+      openAuthModal('login');
+    } finally {
+      setRevealingContact(false);
+    }
+  };
 
   const handleQuoteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -234,9 +256,9 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
               <Calendar className="w-4 h-4" />
               Agendar Visita / Serviço
             </button>
-            {provider.whatsapp && (
+            {(revealedContact?.whatsapp || provider.whatsapp) ? (
               <a
-                href={`https://wa.me/55${provider.whatsapp.replace(/\D/g, '')}?text=Olá,%20vi%20seu%20perfil%20no%20Shop%20da%20Cidade!`}
+                href={`https://wa.me/55${String(revealedContact?.whatsapp || provider.whatsapp).replace(/\D/g, '')}?text=Olá,%20vi%20seu%20perfil%20no%20Shop%20da%20Cidade!`}
                 target="_blank"
                 rel="noreferrer"
                 className="px-5 py-2.5 rounded-xl border border-[var(--theme-badge-open)] text-[var(--theme-badge-open)] hover:opacity-80 font-bold text-xs flex items-center justify-center gap-2 transition"
@@ -244,7 +266,17 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
                 <MessageCircle className="w-4 h-4" />
                 WhatsApp Direto
               </a>
-            )}
+            ) : (provider as any).contact_requires_login ? (
+              <button
+                type="button"
+                onClick={handleRevealProviderContact}
+                disabled={revealingContact}
+                className="px-5 py-2.5 rounded-xl border border-[var(--theme-primary)] text-[var(--theme-primary)] hover:opacity-80 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <Lock className="w-4 h-4" />
+                {revealingContact ? 'Carregando...' : user ? 'Ver WhatsApp do Profissional' : 'Entrar para ver WhatsApp'}
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -516,7 +548,7 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
                     type="text"
                     value={schedPhone}
                     onChange={e => setSchedPhone(e.target.value)}
-                    placeholder="(94) 99123-4567"
+                    placeholder="(94) 99999-9999"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none"
                   />
                 </div>

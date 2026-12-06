@@ -1,12 +1,34 @@
-// Shop Carajás - Authentication & User Context (2FA & Session Security)
+// Shop da Cidade - Authentication & User Context (HttpOnly Cookie Session & 2FA)
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { apiRequest, getAuthToken, setAuthToken } from '../services/api';
+import { apiRequest } from '../services/api';
 import { Courier, ServiceProvider, Store, User, UserRole } from '../worker/types';
 
 export interface LoginResult {
   twoFactorRequired?: boolean;
   tempToken?: string;
+  requires2FASetup?: boolean;
   message?: string;
+}
+
+export interface RegisterPayload {
+  name: string;
+  email: string;
+  password: string;
+  confirm_password: string;
+  phone: string;
+  cpf_cnpj?: string;
+  role?: UserRole;
+  terms_accepted: boolean;
+  captcha_id?: string;
+  captcha_answer?: string;
+  store_name?: string;
+  category?: string;
+  neighborhood?: string;
+  street?: string;
+  number?: string;
+  business_name?: string;
+  specialty?: string;
+  category_id?: string;
 }
 
 interface AuthContextType {
@@ -19,9 +41,13 @@ interface AuthContextType {
   authModalMode: 'login' | 'register';
   openAuthModal: (mode?: 'login' | 'register') => void;
   closeAuthModal: () => void;
-  login: (email: string, password: string) => Promise<LoginResult | void>;
+  login: (
+    email: string,
+    password: string,
+    captcha?: { captcha_id?: string; captcha_answer?: string }
+  ) => Promise<LoginResult | void>;
   login2FA: (tempToken: string, code: string) => Promise<void>;
-  register: (data: { name: string; email: string; password: string; phone?: string; role?: UserRole }) => Promise<void>;
+  register: (data: RegisterPayload) => Promise<{ requires2FASetup?: boolean }>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -39,45 +65,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshUser = async () => {
     try {
-      const token = getAuthToken();
-      if (!token) {
-        setUser(null);
-        setStore(null);
-        setProvider(null);
-        setCourier(null);
-        setIsLoading(false);
-        return;
-      }
-
-      const res = await apiRequest<{ user: User | null; store?: Store | null; provider?: ServiceProvider | null; courier?: Courier | null }>('/api/auth/me');
+      const res = await apiRequest<{
+        user: User | null;
+        store?: Store | null;
+        provider?: ServiceProvider | null;
+        courier?: Courier | null;
+      }>('/api/auth/me');
       setUser(res.user || null);
       setStore(res.store || null);
       setProvider(res.provider || null);
       setCourier(res.courier || null);
-    } catch (e) {
-      console.warn('Auth token invalid or expired:', e);
-      setAuthToken(null);
+    } catch {
       setUser(null);
+      setStore(null);
+      setProvider(null);
+      setCourier(null);
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
+    try {
+      localStorage.removeItem('shop_carajas_token');
+    } catch {}
     refreshUser();
   }, []);
 
-  const login = async (email: string, password: string): Promise<LoginResult | void> => {
+  const login = async (
+    email: string,
+    password: string,
+    captcha?: { captcha_id?: string; captcha_answer?: string }
+  ): Promise<LoginResult | void> => {
     const res = await apiRequest<{
       success: boolean;
-      token?: string;
       user?: User;
       two_factor_required?: boolean;
       temp_token?: string;
+      requires2FASetup?: boolean;
       message?: string;
     }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({
+        email,
+        password,
+        captcha_id: captcha?.captcha_id,
+        captcha_answer: captcha?.captcha_answer
+      })
     });
 
     if (res.two_factor_required && res.temp_token) {
@@ -88,31 +122,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    if (res.token) {
-      setAuthToken(res.token);
-      await refreshUser();
-      setIsAuthModalOpen(false);
-    }
+    await refreshUser();
+    setIsAuthModalOpen(false);
+    return {
+      requires2FASetup: Boolean(res.requires2FASetup)
+    };
   };
 
   const login2FA = async (tempToken: string, code: string): Promise<void> => {
-    const res = await apiRequest<{ success: boolean; token: string; user: User }>('/api/auth/login-2fa', {
+    await apiRequest<{ success: boolean; user: User }>('/api/auth/login-2fa', {
       method: 'POST',
       body: JSON.stringify({ temp_token: tempToken, code })
     });
-    setAuthToken(res.token);
     await refreshUser();
     setIsAuthModalOpen(false);
   };
 
-  const register = async (data: { name: string; email: string; password: string; phone?: string; role?: UserRole }) => {
-    const res = await apiRequest<{ success: boolean; token: string; user: User }>('/api/auth/register', {
+  const register = async (data: RegisterPayload): Promise<{ requires2FASetup?: boolean }> => {
+    const res = await apiRequest<{ success: boolean; user: User; requires2FASetup?: boolean }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(data)
     });
-    setAuthToken(res.token);
     await refreshUser();
     setIsAuthModalOpen(false);
+    return { requires2FASetup: Boolean(res.requires2FASetup) };
   };
 
   const logout = async () => {
@@ -121,7 +154,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (e) {
       console.error(e);
     }
-    setAuthToken(null);
     setUser(null);
     setStore(null);
     setProvider(null);
