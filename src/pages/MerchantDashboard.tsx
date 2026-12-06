@@ -53,6 +53,7 @@ import { DAY_NAMES, DEFAULT_WEEKLY_SCHEDULE, parseStoreSchedule, WeeklySchedule 
 import { Product, Store, SubOrder } from '../worker/types';
 import { SubscriptionPlansPanel } from '../components/SubscriptionPlansPanel';
 import { TwoFactorGate } from '../components/TwoFactorGate';
+import { TwoFactorQrCode } from '../components/TwoFactorQrCode';
 import { validatePasswordStrengthClient } from '../utils/validators';
 
 interface MerchantDashboardProps {
@@ -166,6 +167,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
 
   const [rotSetup, setRotSetup] = useState<{
     secret: string;
+    otpauth_uri?: string;
     qr_code_data_url: string;
     backup_codes: string[];
   } | null>(null);
@@ -547,6 +549,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
     try {
       const res = await apiRequest<{
         secret: string;
+        otpauth_uri?: string;
         qr_code_data_url: string;
         backup_codes: string[];
       }>('/api/auth/2fa/setup');
@@ -2091,8 +2094,9 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
             ) : (
               <form onSubmit={handleConfirm2FARotation} className="space-y-4 p-4 rounded-2xl border border-slate-200 bg-slate-50 text-xs">
                 <div className="flex flex-col sm:flex-row gap-4 items-center">
-                  <img
-                    src={rotSetup.qr_code_data_url}
+                  <TwoFactorQrCode
+                    otpauthUri={rotSetup.otpauth_uri}
+                    serverQrDataUrl={rotSetup.qr_code_data_url}
                     alt="Novo QR Code 2FA"
                     className="w-40 h-40 rounded-2xl bg-white p-2 border border-slate-200 shrink-0"
                   />
@@ -2118,18 +2122,20 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                   <input
                     type="text"
                     required
-                    maxLength={6}
+                    inputMode="numeric"
+                    maxLength={12}
                     value={rotCurrentTotp}
-                    onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, ''))}
+                    onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="Código 2FA atual"
                     className="px-3 py-2.5 rounded-xl bg-white border border-slate-200 font-mono"
                   />
                   <input
                     type="text"
                     required
-                    maxLength={6}
+                    inputMode="numeric"
+                    maxLength={12}
                     value={rotNewCode}
-                    onChange={e => setRotNewCode(e.target.value.replace(/\D/g, ''))}
+                    onChange={e => setRotNewCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="Novo código 2FA"
                     className="px-3 py-2.5 rounded-xl bg-white border border-slate-200 font-mono"
                   />
@@ -2250,8 +2256,9 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                 <div className="p-4 rounded-2xl bg-slate-800/60 border border-slate-700/80 text-center">
                   <p className="font-bold text-slate-200 mb-2">1. Escaneie este QR Code no aplicativo do seu celular:</p>
                   <div className="inline-block p-2 bg-white rounded-2xl shadow-md">
-                    <img
-                      src={twoFactorSetupData.qr_code_data_url}
+                    <TwoFactorQrCode
+                      otpauthUri={twoFactorSetupData.otpauth_uri}
+                      serverQrDataUrl={twoFactorSetupData.qr_code_data_url}
                       alt="QR Code 2FA"
                       className="w-48 h-48 mx-auto object-contain rounded-xl"
                     />
@@ -2318,11 +2325,12 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
                   <div className="relative">
                     <input
                       type="text"
+                      inputMode="numeric"
                       required
                       autoFocus
-                      maxLength={6}
+                      maxLength={12}
                       value={twoFactorVerifyCode}
-                      onChange={e => setTwoFactorVerifyCode(e.target.value.replace(/\D/g, ''))}
+                      onChange={e => setTwoFactorVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="000000"
                       className="w-full px-4 py-3 bg-slate-950 border border-slate-700 rounded-xl text-center font-mono text-xl tracking-[0.35em] text-white focus:outline-none focus:border-amber-400"
                     />

@@ -15,7 +15,7 @@ import { handleSubscriptionsRoutes } from './routes/subscriptions';
 import { getUserByToken } from './services/auth';
 import { ensureIncrementalSchema, runSchemaMigration } from './schema_ddl';
 import { User } from './types';
-import { extractClientIp, parseCookies, SESSION_COOKIE_NAME, verifyCsrfProtection } from './utils/httpSecurity';
+import { extractClientIp, isEmbeddedPreviewHost, parseCookies, SESSION_COOKIE_NAME, verifyCsrfProtection } from './utils/httpSecurity';
 
 export interface ApiRequest {
   method: string;
@@ -99,7 +99,9 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
     req.origin = req.origin || req.headers['origin'];
     req.isHttps = req.isHttps ?? (
       req.headers['x-forwarded-proto'] === 'https' ||
-      String(req.origin || '').startsWith('https://')
+      String(req.origin || '').startsWith('https://') ||
+      String(req.headers['referer'] || '').startsWith('https://') ||
+      isEmbeddedPreviewHost(req.host, req.origin)
     );
     req.clientIp = req.clientIp || extractClientIp(req.headers);
 

@@ -1,19 +1,47 @@
-// Shop Carajás - Customer Orders & Tracking History Page
-import { ArrowLeft, Clock, Eye, Package, ShoppingBag, Store, Truck } from 'lucide-react';
+// Shop Carajás - Customer Orders, Tracking History & Optional 2FA Security Page
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Copy,
+  Eye,
+  KeyRound,
+  Package,
+  ShieldCheck,
+  ShoppingBag,
+  Store
+} from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
+import { TwoFactorQrCode } from '../components/TwoFactorQrCode';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, formatBRL, formatDateBR } from '../services/api';
 import { Order } from '../worker/types';
-import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
 
 interface MyOrdersPageProps {
   onNavigate: (view: string, param?: string) => void;
 }
 
 export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
-  const { user, openAuthModal } = useAuth();
+  const { user, openAuthModal, refreshUser } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  // Optional 2FA controls for customers
+  const [setup2FA, setSetup2FA] = useState<{
+    secret: string;
+    otpauth_uri?: string;
+    qr_code_data_url: string;
+    backup_codes: string[];
+    server_utc?: string;
+  } | null>(null);
+  const [verifyCode, setVerifyCode] = useState('');
+  const [disablePwd, setDisablePwd] = useState('');
+  const [disableCode, setDisableCode] = useState('');
+  const [showDisableForm, setShowDisableForm] = useState(false);
+  const [twoFALoading, setTwoFALoading] = useState(false);
+  const [twoFAFeedback, setTwoFAFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
 
   useEffect(() => {
     async function loadOrders() {
@@ -32,6 +60,82 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
     }
     loadOrders();
   }, [user]);
+
+  const handleStart2FA = async () => {
+    setTwoFALoading(true);
+    setTwoFAFeedback(null);
+    try {
+      const res = await apiRequest<{
+        secret: string;
+        otpauth_uri?: string;
+        qr_code_data_url: string;
+        backup_codes: string[];
+        server_utc?: string;
+      }>('/api/auth/2fa/setup');
+      setSetup2FA(res);
+      setVerifyCode('');
+    } catch (err: any) {
+      setTwoFAFeedback({ type: 'error', message: err?.message || 'Não foi possível gerar a chave 2FA.' });
+    } finally {
+      setTwoFALoading(false);
+    }
+  };
+
+  const handleActivate2FA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!setup2FA) return;
+    const clean = verifyCode.replace(/\D/g, '').slice(0, 6);
+    if (clean.length !== 6) {
+      setTwoFAFeedback({ type: 'error', message: 'Digite os 6 dígitos do aplicativo autenticador.' });
+      return;
+    }
+    setTwoFALoading(true);
+    setTwoFAFeedback(null);
+    try {
+      const res = await apiRequest<{ success: boolean; message: string }>('/api/auth/2fa/verify-activate', {
+        method: 'POST',
+        body: JSON.stringify({
+          secret: setup2FA.secret,
+          code: clean,
+          backup_codes: setup2FA.backup_codes
+        })
+      });
+      setSetup2FA(null);
+      setVerifyCode('');
+      setTwoFAFeedback({ type: 'success', message: res.message || '2FA ativado na sua conta!' });
+      await refreshUser();
+    } catch (err: any) {
+      setTwoFAFeedback({
+        type: 'error',
+        message: err?.message || 'Código inválido. Verifique se o relógio do celular está em modo automático.'
+      });
+    } finally {
+      setTwoFALoading(false);
+    }
+  };
+
+  const handleDisable2FA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = disableCode.replace(/\D/g, '').slice(0, 6);
+    if (!disablePwd || clean.length !== 6) return;
+    setTwoFALoading(true);
+    setTwoFAFeedback(null);
+    try {
+      const res = await apiRequest<{ success: boolean; message: string }>('/api/auth/2fa/disable', {
+        method: 'POST',
+        body: JSON.stringify({ password: disablePwd, code: clean })
+      });
+      setShowDisableForm(false);
+      setDisablePwd('');
+      setDisableCode('');
+      setTwoFAFeedback({ type: 'success', message: res.message || '2FA desativado.' });
+      await refreshUser();
+    } catch (err: any) {
+      setTwoFAFeedback({ type: 'error', message: err?.message || 'Não foi possível desativar o 2FA.' });
+    } finally {
+      setTwoFALoading(false);
+    }
+  };
 
   if (!user) {
     return (
@@ -64,6 +168,178 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
         <p className="text-xs sm:text-sm text-slate-500 mt-1">
           Acompanhe o andamento de cada loja e entrega em Canaã dos Carajás.
         </p>
+      </div>
+
+      {/* Account 2FA Security Card */}
+      <div className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className={`p-2.5 rounded-2xl ${user.two_factor_enabled ? 'bg-emerald-50 text-emerald-600' : 'bg-blue-50 text-[#0047F7]'}`}>
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-900">
+                Segurança da Conta — Autenticação em Duas Etapas (2FA)
+              </h2>
+              <p className="text-xs text-slate-500">
+                {user.two_factor_enabled
+                  ? 'Sua conta está protegida com aplicativo autenticador TOTP.'
+                  : 'Opcional para clientes: proteja sua conta com Google Authenticator ou Authy.'}
+              </p>
+            </div>
+          </div>
+
+          {!user.two_factor_enabled && !setup2FA && (
+            <button
+              type="button"
+              disabled={twoFALoading}
+              onClick={handleStart2FA}
+              className="px-4 py-2 rounded-xl bg-[#0047F7] hover:bg-[#0038c7] text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              {twoFALoading ? 'Gerando QR Code...' : 'Ativar 2FA (Opcional)'}
+            </button>
+          )}
+
+          {user.two_factor_enabled && user.role === 'cliente' && !showDisableForm && (
+            <button
+              type="button"
+              onClick={() => setShowDisableForm(true)}
+              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+            >
+              Desativar 2FA
+            </button>
+          )}
+        </div>
+
+        {twoFAFeedback && (
+          <div className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+            twoFAFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}>
+            {twoFAFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{twoFAFeedback.message}</span>
+          </div>
+        )}
+
+        {setup2FA && !user.two_factor_enabled && (
+          <form onSubmit={handleActivate2FA} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="flex flex-col items-center text-center space-y-2">
+              <TwoFactorQrCode
+                otpauthUri={setup2FA.otpauth_uri}
+                serverQrDataUrl={setup2FA.qr_code_data_url}
+                className="w-40 h-40 rounded-2xl border border-slate-200 bg-white p-2"
+              />
+              <div className="flex items-center gap-1.5 w-full">
+                <code className="flex-1 px-2 py-1 rounded bg-white border border-slate-200 font-mono text-[11px] break-all">
+                  {setup2FA.secret}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(setup2FA.secret).catch(() => {});
+                    setCopiedSecret(true);
+                    setTimeout(() => setCopiedSecret(false), 2000);
+                  }}
+                  className="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 font-bold cursor-pointer shrink-0 flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" />
+                  {copiedSecret ? 'Copiado' : 'Copiar'}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <p className="font-bold text-slate-800">Códigos reserva (uso único):</p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {setup2FA.backup_codes.map(c => (
+                  <code key={c} className="px-2 py-1 rounded bg-white border border-slate-200 font-mono text-[11px] text-center font-bold">
+                    {c}
+                  </code>
+                ))}
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Código de 6 dígitos do aplicativo:</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={12}
+                  required
+                  value={verifyCode}
+                  onChange={e => setVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white border border-slate-300 text-center font-mono text-lg tracking-widest"
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={twoFALoading || verifyCode.length !== 6}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {twoFALoading ? 'Confirmando...' : 'Ativar 2FA'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSetup2FA(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {showDisableForm && user.two_factor_enabled && user.role === 'cliente' && (
+          <form onSubmit={handleDisable2FA} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Senha atual</label>
+              <input
+                type="password"
+                required
+                value={disablePwd}
+                onChange={e => setDisablePwd(e.target.value)}
+                placeholder="Sua senha"
+                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Código 2FA atual</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={12}
+                value={disableCode}
+                onChange={e => setDisableCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="000000"
+                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={twoFALoading}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                Confirmar
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDisableForm(false)}
+                className="px-3 py-2 rounded-xl bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {isLoading ? (

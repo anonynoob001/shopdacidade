@@ -459,7 +459,7 @@ export async function handleAuthRoutes(
       return { status: 401, data: { error: 'Usuário não encontrado ou inativo.' } };
     }
 
-    const cleanCode = String(code).trim().toUpperCase();
+    const cleanCode = String(code).trim().replace(/\s+/g, '').toUpperCase();
     let isCodeValid = false;
 
     if (/^\d{6}$/.test(cleanCode) && userRecord.two_factor_secret) {
@@ -521,11 +521,32 @@ export async function handleAuthRoutes(
     const backupCodes = generateBackupCodes(6);
     const otpauthUri = getOtpauthUri(secret, req.user.email, 'Shop da Cidade');
 
-    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUri, {
-      width: 256,
-      margin: 2,
-      color: { dark: '#0f172a', light: '#ffffff' }
-    });
+    let qrCodeDataUrl = '';
+    try {
+      const svgString = await QRCode.toString(otpauthUri, {
+        type: 'svg',
+        width: 256,
+        margin: 2,
+        color: { dark: '#0f172a', light: '#ffffff' }
+      });
+      if (svgString) {
+        qrCodeDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgString)}`;
+      }
+    } catch {
+      qrCodeDataUrl = '';
+    }
+
+    if (!qrCodeDataUrl) {
+      try {
+        qrCodeDataUrl = await QRCode.toDataURL(otpauthUri, {
+          width: 256,
+          margin: 2,
+          color: { dark: '#0f172a', light: '#ffffff' }
+        });
+      } catch {
+        qrCodeDataUrl = '';
+      }
+    }
 
     return {
       status: 200,
@@ -535,7 +556,8 @@ export async function handleAuthRoutes(
         secret,
         otpauth_uri: otpauthUri,
         qr_code_data_url: qrCodeDataUrl,
-        backup_codes: backupCodes
+        backup_codes: backupCodes,
+        server_utc: new Date().toISOString()
       }
     };
   }

@@ -9,7 +9,7 @@ import { createNodeSqliteAdapter, setGlobalDb } from './src/worker/db.ts';
 import { dispatchApiRequest } from './src/worker/router.ts';
 import { setMasterSecretKey } from './src/worker/services/secrets.ts';
 import { seedDatabase } from './src/worker/services/seed.ts';
-import { getCorsHeaders, getSecurityHeaders, isBlockedSensitivePath } from './src/worker/utils/httpSecurity.ts';
+import { getCorsHeaders, getSecurityHeaders, isBlockedSensitivePath, isEmbeddedPreviewHost } from './src/worker/utils/httpSecurity.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,7 +28,19 @@ async function startServer() {
 
   // Global security middleware: block sensitive files & apply baseline security headers
   app.use((req: Request, res: Response, next) => {
-    const isHttps = req.headers['x-forwarded-proto'] === 'https' || req.secure;
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const referer = typeof req.headers.referer === 'string' ? req.headers.referer : undefined;
+    const host = typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host']
+      : typeof req.headers.host === 'string'
+      ? req.headers.host
+      : undefined;
+    const isHttps =
+      req.headers['x-forwarded-proto'] === 'https' ||
+      req.secure ||
+      String(origin || '').startsWith('https://') ||
+      String(referer || '').startsWith('https://') ||
+      isEmbeddedPreviewHost(host, origin);
     const isApi = req.path.startsWith('/api/');
 
     // Allow Vite dev modules in development while always blocking dotfiles, configs, SQL, backups, .data
@@ -49,12 +61,6 @@ async function startServer() {
     }
 
     if (isApi) {
-      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-      const host = typeof req.headers['x-forwarded-host'] === 'string'
-        ? req.headers['x-forwarded-host']
-        : typeof req.headers.host === 'string'
-        ? req.headers.host
-        : undefined;
       const cors = getCorsHeaders(origin, host);
       for (const [k, v] of Object.entries(cors)) {
         res.setHeader(k, v);
@@ -238,6 +244,20 @@ async function startServer() {
         return `/api/media/${objectKey}`;
       };
 
+      const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      const reqReferer = typeof req.headers.referer === 'string' ? req.headers.referer : undefined;
+      const reqHost = typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host']
+        : typeof req.headers.host === 'string'
+        ? req.headers.host
+        : undefined;
+      const isHttpsReq =
+        req.headers['x-forwarded-proto'] === 'https' ||
+        req.secure ||
+        String(reqOrigin || '').startsWith('https://') ||
+        String(reqReferer || '').startsWith('https://') ||
+        isEmbeddedPreviewHost(reqHost, reqOrigin);
+
       const apiRes = await dispatchApiRequest(
         {
           method: req.method,
@@ -245,13 +265,9 @@ async function startServer() {
           query: queryObj,
           headers: headersObj,
           body: req.body,
-          isHttps: req.headers['x-forwarded-proto'] === 'https' || req.secure,
-          origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
-          host: typeof req.headers['x-forwarded-host'] === 'string'
-            ? req.headers['x-forwarded-host']
-            : typeof req.headers.host === 'string'
-            ? req.headers.host
-            : undefined,
+          isHttps: isHttpsReq,
+          origin: reqOrigin,
+          host: reqHost,
           saveLocalMedia
         },
         dbAdapter

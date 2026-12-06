@@ -50,6 +50,7 @@ import {
 import QRCode from 'qrcode';
 import React, { useEffect, useRef, useState } from 'react';
 import { TwoFactorGate } from '../components/TwoFactorGate';
+import { TwoFactorQrCode } from '../components/TwoFactorQrCode';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_SITE_COLORS, useSiteTheme } from '../context/ThemeContext';
 import { apiRequest, formatBRL, formatDateBR, STORE_CATEGORIES, uploadImageToServer } from '../services/api';
@@ -547,6 +548,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   // 2FA Device Rotation state (mandatory 2FA cannot be disabled by staff)
   const [rotSetup, setRotSetup] = useState<{
     secret: string;
+    otpauth_uri?: string;
     qr_code_data_url: string;
     backup_codes: string[];
   } | null>(null);
@@ -581,7 +583,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
   const handleConfirm2FAActivation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!twoFactorSetupData || !twoFactorVerifyCode.trim()) return;
+    const cleaned = twoFactorVerifyCode.replace(/\D/g, '').slice(0, 6);
+    if (!twoFactorSetupData || cleaned.length !== 6) {
+      setTwoFactorError('Digite os 6 dígitos do aplicativo autenticador.');
+      return;
+    }
     setIsActivating2FA(true);
     setTwoFactorError(null);
     try {
@@ -589,7 +595,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         method: 'POST',
         body: JSON.stringify({
           secret: twoFactorSetupData.secret,
-          code: twoFactorVerifyCode.trim(),
+          code: cleaned,
           backup_codes: twoFactorSetupData.backup_codes
         })
       });
@@ -610,6 +616,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     try {
       const res = await apiRequest<{
         secret: string;
+        otpauth_uri?: string;
         qr_code_data_url: string;
         backup_codes: string[];
       }>('/api/auth/2fa/setup');
@@ -1004,13 +1011,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
   const handleAdmin2FASubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminTemp2FAToken || !admin2FACode.trim()) return;
+    const cleaned = admin2FACode.replace(/\s+/g, '').trim();
+    if (!adminTemp2FAToken || !cleaned) return;
     setAdminLoginError(null);
     setIsAdminLoggingIn(true);
     try {
-      await login2FA(adminTemp2FAToken, admin2FACode.trim());
+      await login2FA(adminTemp2FAToken, cleaned);
       await refreshUser();
     } catch (err: any) {
+      if (err?.data?.temp_token) {
+        setAdminTemp2FAToken(err.data.temp_token);
+      }
       setAdminLoginError(err?.message || 'Código de 2FA incorreto ou expirado. Tente novamente.');
     } finally {
       setIsAdminLoggingIn(false);
@@ -2704,8 +2715,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             ) : (
               <form onSubmit={handleConfirm2FARotation} className="space-y-4">
                 <div className="flex flex-col sm:flex-row gap-4 items-center">
-                  <img
-                    src={rotSetup.qr_code_data_url}
+                  <TwoFactorQrCode
+                    otpauthUri={rotSetup.otpauth_uri}
+                    serverQrDataUrl={rotSetup.qr_code_data_url}
                     alt="Novo QR Code 2FA"
                     className="w-36 h-36 rounded-xl bg-white p-1.5 border border-slate-200 shrink-0"
                   />
@@ -2728,18 +2740,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   <input
                     type="text"
                     required
-                    maxLength={6}
+                    inputMode="numeric"
+                    maxLength={12}
                     value={rotCurrentTotp}
-                    onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, ''))}
+                    onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="Código 2FA atual"
                     className="px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono"
                   />
                   <input
                     type="text"
                     required
-                    maxLength={6}
+                    inputMode="numeric"
+                    maxLength={12}
                     value={rotNewCode}
-                    onChange={e => setRotNewCode(e.target.value.replace(/\D/g, ''))}
+                    onChange={e => setRotNewCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="Novo código 2FA"
                     className="px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono"
                   />
@@ -3850,8 +3864,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 <div className="p-4 rounded-2xl bg-slate-800/60 border border-slate-700/80 text-center">
                   <p className="font-bold text-slate-200 mb-2">1. Escaneie este QR Code no aplicativo do seu celular:</p>
                   <div className="inline-block p-2 bg-white rounded-2xl shadow-md">
-                    <img
-                      src={twoFactorSetupData.qr_code_data_url}
+                    <TwoFactorQrCode
+                      otpauthUri={twoFactorSetupData.otpauth_uri}
+                      serverQrDataUrl={twoFactorSetupData.qr_code_data_url}
                       alt="QR Code 2FA"
                       className="w-48 h-48 mx-auto object-contain rounded-xl"
                     />
@@ -3918,11 +3933,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   <div className="relative">
                     <input
                       type="text"
+                      inputMode="numeric"
                       required
                       autoFocus
-                      maxLength={6}
+                      maxLength={12}
                       value={twoFactorVerifyCode}
-                      onChange={e => setTwoFactorVerifyCode(e.target.value)}
+                      onChange={e => setTwoFactorVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="000000"
                       className="w-full pl-10 pr-4 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-white text-center font-mono text-lg font-black tracking-widest focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
                     />

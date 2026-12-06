@@ -192,10 +192,10 @@ export async function calculateTotp(secret: string, offset = 0, epochSec = Math.
 }
 
 export async function verifyTotp(secret: string, userCode: string): Promise<boolean> {
-  const cleanCode = userCode.trim().replace(/\s+/g, '');
+  const cleanCode = String(userCode || '').trim().replace(/\s+/g, '');
   if (!/^\d{6}$/.test(cleanCode)) return false;
 
-  for (const offset of [-1, 0, 1]) {
+  for (const offset of [-2, -1, 0, 1, 2]) {
     const validCode = await calculateTotp(secret, offset);
     if (validCode === cleanCode) return true;
   }

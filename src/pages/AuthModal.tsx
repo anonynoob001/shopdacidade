@@ -200,13 +200,17 @@ export const AuthModal: React.FC = () => {
 
   const handle2FASubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!temp2FAToken || !twoFactorCode.trim()) return;
+    const cleaned = twoFactorCode.replace(/\s+/g, '').trim();
+    if (!temp2FAToken || !cleaned) return;
     setError(null);
     setIsSubmitting(true);
 
     try {
-      await login2FA(temp2FAToken, twoFactorCode.trim());
+      await login2FA(temp2FAToken, cleaned);
     } catch (err: any) {
+      if (err?.data?.temp_token) {
+        setTemp2FAToken(err.data.temp_token);
+      }
       setError(err?.message || 'Código de 2FA incorreto ou expirado.');
     } finally {
       setIsSubmitting(false);
@@ -352,9 +356,9 @@ export const AuthModal: React.FC = () => {
                   type="text"
                   required
                   autoFocus
-                  maxLength={10}
+                  maxLength={12}
                   value={twoFactorCode}
-                  onChange={e => setTwoFactorCode(e.target.value)}
+                  onChange={e => setTwoFactorCode(e.target.value.replace(/[^a-zA-Z0-9-]/g, '').toUpperCase().slice(0, 10))}
                   placeholder="000000"
                   className="w-full pl-10 pr-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white text-center text-lg font-mono font-bold tracking-widest placeholder-slate-500 focus:outline-none focus:border-[#0047F7] uppercase"
                 />

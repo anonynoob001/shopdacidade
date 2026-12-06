@@ -2,6 +2,7 @@
 import { AlertCircle, CheckCircle2, Copy, KeyRound, LogOut, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../services/api';
+import { TwoFactorQrCode } from './TwoFactorQrCode';
 
 interface TwoFactorGateProps {
   roleLabel: string;
@@ -18,12 +19,15 @@ export const TwoFactorGate: React.FC<TwoFactorGateProps> = ({
 }) => {
   const [loadingSetup, setLoadingSetup] = useState(true);
   const [secret, setSecret] = useState('');
+  const [otpauthUri, setOtpauthUri] = useState('');
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState('');
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [serverUtc, setServerUtc] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const [copiedBackups, setCopiedBackups] = useState(false);
 
   const loadSetup = async () => {
     setLoadingSetup(true);
@@ -32,12 +36,16 @@ export const TwoFactorGate: React.FC<TwoFactorGateProps> = ({
       const res = await apiRequest<{
         success: boolean;
         secret: string;
+        otpauth_uri?: string;
         qr_code_data_url: string;
         backup_codes: string[];
+        server_utc?: string;
       }>('/api/auth/2fa/setup');
       setSecret(res.secret);
-      setQrCodeDataUrl(res.qr_code_data_url);
+      setOtpauthUri(res.otpauth_uri || '');
+      setQrCodeDataUrl(res.qr_code_data_url || '');
       setBackupCodes(res.backup_codes || []);
+      setServerUtc(res.server_utc || '');
     } catch (err: any) {
       setError(err.message || 'Erro ao iniciar configuração 2FA.');
     } finally {
@@ -56,10 +64,17 @@ export const TwoFactorGate: React.FC<TwoFactorGateProps> = ({
     setTimeout(() => setCopiedSecret(false), 2000);
   };
 
+  const handleCopyBackups = () => {
+    if (!backupCodes.length) return;
+    navigator.clipboard?.writeText(backupCodes.join('\n')).catch(() => {});
+    setCopiedBackups(true);
+    setTimeout(() => setCopiedBackups(false), 2000);
+  };
+
   const handleActivate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const clean = totpCode.replace(/\D/g, '');
+    const clean = totpCode.replace(/\D/g, '').slice(0, 6);
     if (clean.length !== 6) {
       setError('Digite o código de 6 dígitos gerado pelo seu aplicativo autenticador.');
       return;
@@ -77,7 +92,10 @@ export const TwoFactorGate: React.FC<TwoFactorGateProps> = ({
       });
       await onActivated();
     } catch (err: any) {
-      setError(err.message || 'Código inválido. Verifique a hora do celular e tente novamente.');
+      setError(
+        err.message ||
+          'Código inválido. Confira se Data e Hora Automática está ativada no celular e tente novamente.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -117,9 +135,16 @@ export const TwoFactorGate: React.FC<TwoFactorGateProps> = ({
           </div>
 
           {error && (
-            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p>{error}</p>
+                {serverUtc && (
+                  <p className="text-[11px] font-normal text-rose-700">
+                    Horário do servidor (UTC): <strong>{new Date(serverUtc).toLocaleString('pt-BR', { timeZone: 'UTC' })} UTC</strong>. O aplicativo autenticador precisa estar sincronizado com o mesmo relógio oficial.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -135,16 +160,10 @@ export const TwoFactorGate: React.FC<TwoFactorGateProps> = ({
                   <Smartphone className="w-4 h-4 text-blue-600" />
                   1. Escaneie o QR Code no aplicativo
                 </span>
-                {qrCodeDataUrl && (
-                  <img
-                    src={qrCodeDataUrl}
-                    alt="QR Code 2FA TOTP"
-                    className="w-48 h-48 rounded-2xl border border-slate-200 bg-white p-2 shadow-xs"
-                  />
-                )}
+                <TwoFactorQrCode otpauthUri={otpauthUri} serverQrDataUrl={qrCodeDataUrl} />
                 <div className="w-full space-y-1.5 text-left">
                   <span className="text-[11px] font-semibold text-slate-500 block">
-                    Ou digite a chave manualmente:
+                    Ou digite a chave manualmente (Tipo: Baseado em tempo / TOTP):
                   </span>
                   <div className="flex items-center gap-1.5">
                     <code className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono text-[11px] text-slate-800 break-all">
@@ -160,14 +179,31 @@ export const TwoFactorGate: React.FC<TwoFactorGateProps> = ({
                     </button>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={loadSetup}
+                  className="text-[11px] text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 cursor-pointer pt-1"
+                >
+                  <RefreshCw className="w-3 h-3" /> Gerar nova chave
+                </button>
               </div>
 
               <div className="space-y-5">
                 {backupCodes.length > 0 && (
                   <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
-                    <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
-                      <KeyRound className="w-4 h-4 text-amber-600" />
-                      2. Guarde seus códigos reserva (uso único)
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                        <KeyRound className="w-4 h-4 text-amber-600" />
+                        2. Guarde seus códigos reserva (uso único)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCopyBackups}
+                        className="text-[11px] font-bold text-amber-900 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedBackups ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedBackups ? 'Copiados' : 'Copiar'}
+                      </button>
                     </div>
                     <p className="text-[11px] text-amber-800">
                       Anote em local seguro caso troque ou perca o aparelho celular.
@@ -192,7 +228,7 @@ export const TwoFactorGate: React.FC<TwoFactorGateProps> = ({
                   <input
                     type="text"
                     inputMode="numeric"
-                    maxLength={6}
+                    maxLength={12}
                     required
                     value={totpCode}
                     onChange={e => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}

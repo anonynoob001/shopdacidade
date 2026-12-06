@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { TwoFactorGate } from '../components/TwoFactorGate';
+import { TwoFactorQrCode } from '../components/TwoFactorQrCode';
 import { SubscriptionPlansPanel } from '../components/SubscriptionPlansPanel';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, formatBRL, formatDateBR } from '../services/api';
@@ -61,7 +62,7 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
   const [proposalError, setProposalError] = useState<string | null>(null);
 
   // 2FA device rotation state
-  const [rotSetup, setRotSetup] = useState<{ secret: string; qr_code_data_url: string; backup_codes: string[] } | null>(null);
+  const [rotSetup, setRotSetup] = useState<{ secret: string; otpauth_uri?: string; qr_code_data_url: string; backup_codes: string[] } | null>(null);
   const [rotPassword, setRotPassword] = useState('');
   const [rotCurrentTotp, setRotCurrentTotp] = useState('');
   const [rotNewCode, setRotNewCode] = useState('');
@@ -183,7 +184,7 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
     setRotLoading(true);
     setProviderFeedback(null);
     try {
-      const res = await apiRequest<{ secret: string; qr_code_data_url: string; backup_codes: string[] }>('/api/auth/2fa/setup');
+      const res = await apiRequest<{ secret: string; otpauth_uri?: string; qr_code_data_url: string; backup_codes: string[] }>('/api/auth/2fa/setup');
       setRotSetup(res);
     } catch (err: any) {
       setProviderFeedback({ type: 'error', message: err?.message || 'Erro ao iniciar troca de autenticador.' });
@@ -632,12 +633,26 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
           ) : (
             <form onSubmit={handleConfirm2FARotation} className="space-y-4">
               <div className="flex flex-col sm:flex-row gap-4 items-center p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <img src={rotSetup.qr_code_data_url} alt="Novo QR Code 2FA" className="w-36 h-36 rounded-xl bg-white p-1.5 border border-slate-200" />
-                <div className="space-y-2 flex-1">
+                <TwoFactorQrCode
+                  otpauthUri={rotSetup.otpauth_uri}
+                  serverQrDataUrl={rotSetup.qr_code_data_url}
+                  alt="Novo QR Code 2FA"
+                  className="w-36 h-36 rounded-xl bg-white p-1.5 border border-slate-200 shrink-0"
+                />
+                <div className="space-y-2 flex-1 min-w-0">
                   <p className="font-bold text-slate-800">Escaneie o novo QR Code e confirme abaixo:</p>
                   <code className="block p-2 rounded-lg bg-white border border-slate-200 font-mono text-[11px] break-all">
                     {rotSetup.secret}
                   </code>
+                  {rotSetup.backup_codes?.length > 0 && (
+                    <div className="grid grid-cols-3 gap-1 pt-1">
+                      {rotSetup.backup_codes.map(code => (
+                        <code key={code} className="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono text-[10px] text-center">
+                          {code}
+                        </code>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -652,18 +667,20 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({ onNavigate
                 <input
                   type="text"
                   required
-                  maxLength={6}
+                  inputMode="numeric"
+                  maxLength={12}
                   value={rotCurrentTotp}
-                  onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, ''))}
+                  onChange={e => setRotCurrentTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="Código 2FA atual"
                   className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono"
                 />
                 <input
                   type="text"
                   required
-                  maxLength={6}
+                  inputMode="numeric"
+                  maxLength={12}
                   value={rotNewCode}
-                  onChange={e => setRotNewCode(e.target.value.replace(/\D/g, ''))}
+                  onChange={e => setRotNewCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="Novo código 2FA"
                   className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono"
                 />
