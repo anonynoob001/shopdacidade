@@ -2,6 +2,7 @@
 import {
   Briefcase,
   ChevronDown,
+  Heart,
   LogOut,
   MapPin,
   Menu,
@@ -16,8 +17,10 @@ import {
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { useFavorites } from '../context/FavoritesContext';
 import { useSiteTheme } from '../context/ThemeContext';
 import { CANAA_NEIGHBORHOODS } from '../services/api';
+import { NotificationsBell } from './NotificationsBell';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
@@ -41,6 +44,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const { user, openAuthModal, logout } = useAuth();
   const { totalItemCount } = useCart();
+  const { totalCount: favoritesCount } = useFavorites();
   const { settings } = useSiteTheme();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
@@ -213,6 +217,9 @@ export const Header: React.FC<HeaderProps> = ({
               <PWAInstallButton />
             </div>
 
+            {/* Notifications Bell (Logged-in users) */}
+            <NotificationsBell onNavigate={onNavigate} />
+
             {/* Cart Button with Count Badge */}
             <button
               type="button"
@@ -341,6 +348,19 @@ export const Header: React.FC<HeaderProps> = ({
                     >
                       <Briefcase style={{ color: 'var(--theme-text-secondary)' }} className="w-4 h-4 shrink-0" />
                       Meus Orçamentos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { onNavigate('favorites'); setIsUserMenuOpen(false); }}
+                      className="w-full text-left px-4 py-2 text-xs flex items-center justify-between hover:bg-black/5 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Heart className="w-4 h-4 shrink-0 text-rose-500" />
+                        Meus Favoritos
+                      </span>
+                      {favoritesCount > 0 && (
+                        <span className="text-[10px] font-bold text-rose-600 tabular-nums">{favoritesCount}</span>
+                      )}
                     </button>
 
                     <div style={{ borderColor: 'var(--theme-card-border)' }} className="border-t my-1" />
@@ -528,6 +548,16 @@ export const Header: React.FC<HeaderProps> = ({
               className="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-black/5 font-medium cursor-pointer"
             >
               Meus Orçamentos de Serviços
+            </button>
+            <button
+              type="button"
+              onClick={() => { onNavigate('favorites'); setIsMobileMenuOpen(false); }}
+              className="w-full text-left px-3 py-2 text-xs rounded-xl hover:bg-black/5 font-medium cursor-pointer flex items-center justify-between"
+            >
+              <span>Meus Favoritos</span>
+              {favoritesCount > 0 && (
+                <span className="text-[10px] font-bold text-rose-600 tabular-nums">{favoritesCount}</span>
+              )}
             </button>
           </div>
 

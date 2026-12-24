@@ -178,8 +178,12 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({ or
           <h1 className="text-2xl sm:text-3xl font-black text-[var(--theme-text-primary)] tracking-tight mt-1">
             Código do Pedido: <span className="text-[var(--theme-primary)]">{order.order_code}</span>
           </h1>
-          <p className="text-xs sm:text-sm text-[var(--theme-text-secondary)] mt-1">
-            Produtos: {formatBRL(order.total_items)} • Frete: {formatBRL(order.total_delivery_fee)} • Total: <strong>{formatBRL(order.total_amount)}</strong>
+          <p className="text-xs sm:text-sm text-[var(--theme-text-secondary)] mt-1 tabular-nums">
+            Produtos: {formatBRL(order.total_items)} • Frete: {formatBRL(order.total_delivery_fee)}
+            {Number(order.total_discount || 0) > 0 && (
+              <> • <span className="text-emerald-700 font-semibold">Desconto{order.coupon_code ? ` (${order.coupon_code})` : ''}: -{formatBRL(order.total_discount)}</span></>
+            )}
+            {' '}• Total: <strong>{formatBRL(order.total_amount)}</strong>
           </p>
         </div>
 

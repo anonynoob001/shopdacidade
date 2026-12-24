@@ -1,6 +1,7 @@
-import { ArrowLeft, CheckCircle2, Clock, MapPin, Search, Store as StoreIcon, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock, MapPin, Search, Star, Store as StoreIcon, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { CategoryBubbleItem, CategoryBubbles } from '../components/CategoryBubbles';
+import { FavoriteButton } from '../components/FavoriteButton';
 import { apiRequest, CANAA_NEIGHBORHOODS, formatBRL, STORE_CATEGORIES } from '../services/api';
 import { getStoreStatus } from '../utils/storeSchedule';
 import { Store } from '../worker/types';
@@ -21,6 +22,7 @@ export const StoresPage: React.FC<StoresPageProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>(initialCategory || '');
   const [neighborhood, setNeighborhood] = useState<string>(initialNeighborhood || '');
   const [search, setSearch] = useState('');
+  const [onlyOpen, setOnlyOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
@@ -180,9 +182,9 @@ export const StoresPage: React.FC<StoresPageProps> = ({
         }}
         className="p-4 rounded-2xl border shadow-xs space-y-4"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           {/* Search */}
-          <div className="relative">
+          <div className="relative sm:col-span-5">
             <input
               type="text"
               value={search}
@@ -199,7 +201,7 @@ export const StoresPage: React.FC<StoresPageProps> = ({
           </div>
 
           {/* Neighborhood filter */}
-          <div className="relative">
+          <div className="relative sm:col-span-4">
             <select
               value={neighborhood}
               onChange={e => setNeighborhood(e.target.value)}
@@ -216,6 +218,21 @@ export const StoresPage: React.FC<StoresPageProps> = ({
               ))}
             </select>
           </div>
+
+          {/* Open Now Toggle (America/Belem accurate) */}
+          <button
+            type="button"
+            onClick={() => setOnlyOpen(v => !v)}
+            style={
+              onlyOpen
+                ? { backgroundColor: 'var(--theme-badge-open)', borderColor: 'var(--theme-badge-open)', color: '#fff' }
+                : { backgroundColor: 'var(--theme-page-bg)', borderColor: 'var(--theme-card-border)', color: 'var(--theme-text-primary)' }
+            }
+            className="sm:col-span-3 px-3 py-2 border rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>Aberto agora</span>
+          </button>
         </div>
       </div>
 
@@ -255,7 +272,7 @@ export const StoresPage: React.FC<StoresPageProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {stores.map(store => {
+          {(onlyOpen ? stores.filter(s => getStoreStatus(s).isOpen) : stores).map(store => {
             const status = getStoreStatus(store);
             return (
               <div
@@ -292,9 +309,12 @@ export const StoresPage: React.FC<StoresPageProps> = ({
                   >
                     {status.isOpen ? 'Aberto agora' : status.statusText}
                   </div>
-                  <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-semibold flex items-center gap-1 tabular-nums">
-                    <Clock className="w-3 h-3 opacity-80" />
-                    <span>{store.delivery_time_min || '30-50 min'}</span>
+                  <div className="absolute top-3 right-3 flex items-center gap-1.5">
+                    <div className="px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-semibold flex items-center gap-1 tabular-nums">
+                      <Clock className="w-3 h-3 opacity-80" />
+                      <span>{store.delivery_time_min || '30-50 min'}</span>
+                    </div>
+                    <FavoriteButton targetType="store" targetId={store.id} />
                   </div>
                 </div>
 
@@ -315,9 +335,17 @@ export const StoresPage: React.FC<StoresPageProps> = ({
                         </div>
                       )}
                       <div className="flex-1 min-w-0">
-                        <span style={{ color: 'var(--theme-primary)' }} className="text-[11px] font-semibold uppercase tracking-wider block truncate">
-                          {store.category}
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span style={{ color: 'var(--theme-primary)' }} className="text-[11px] font-semibold uppercase tracking-wider block truncate">
+                            {store.category}
+                          </span>
+                          {Number((store as any).rating || 0) > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 tabular-nums shrink-0">
+                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                              {Number((store as any).rating).toFixed(1)}
+                            </span>
+                          )}
+                        </div>
                         <h3
                           onClick={() => onNavigate('store-detail', store.slug)}
                           className="font-bold text-base text-[var(--theme-text-primary)] group-hover:text-[var(--theme-primary)] transition leading-snug truncate cursor-pointer"

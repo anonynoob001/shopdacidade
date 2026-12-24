@@ -71,6 +71,8 @@ export interface Store {
   asaas_wallet_id?: string;
   has_contact?: boolean;
   contact_requires_login?: boolean;
+  rating?: number | null;
+  total_products?: number;
   created_at: string;
   updated_at: string;
 }
@@ -95,6 +97,21 @@ export interface Product {
   is_active: number;
   is_featured: number;
   weight_kg?: number;
+  rating_average?: number | null;
+  total_reviews?: number;
+  store_is_open?: number;
+  store_opening_hours_json?: string;
+  store_logo_url?: string;
+  store_rating?: number | null;
+  store_neighborhood?: string;
+  delivery_fee_base?: number;
+  delivery_time_min?: string;
+  free_delivery_minimum?: number;
+  accepts_delivery?: number;
+  accepts_pickup?: number;
+  has_contact?: boolean;
+  contact_requires_login?: boolean;
+  store_whatsapp?: string;
   created_at: string;
 }
 
@@ -118,6 +135,7 @@ export interface Order {
   total_delivery_fee: number;
   total_discount: number;
   total_amount: number;
+  coupon_code?: string | null;
   notes?: string;
   access_token_expires_at?: string;
   created_at: string;
@@ -285,13 +303,40 @@ export interface Review {
   id: string;
   user_id: string;
   user_name?: string;
-  target_type: 'store' | 'provider';
+  target_type: 'store' | 'product' | 'provider';
   target_id: string;
   order_or_service_id?: string;
   rating: number;
   comment?: string;
   is_verified: number;
   is_published: number;
+  created_at: string;
+}
+
+export interface Coupon {
+  id: string;
+  code: string;
+  description?: string;
+  discount_type: 'percent' | 'fixed' | 'free_shipping';
+  discount_value: number;
+  min_order_amount: number;
+  max_discount_amount?: number | null;
+  store_id?: string | null;
+  store_name?: string | null;
+  usage_limit?: number | null;
+  used_count: number;
+  first_purchase_only: number;
+  expires_at?: string | null;
+  is_active: number;
+  created_at: string;
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  message: string;
+  link_url?: string | null;
+  is_read: number;
   created_at: string;
 }
 

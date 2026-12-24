@@ -6,10 +6,12 @@ import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
+import { FavoritesProvider } from './context/FavoritesContext';
 import { ThemeProvider, useSiteTheme } from './context/ThemeContext';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { AuthModal } from './pages/AuthModal';
 import { CartPage } from './pages/CartPage';
+import { FavoritesPage } from './pages/FavoritesPage';
 import { HomePage } from './pages/HomePage';
 import { MerchantDashboard } from './pages/MerchantDashboard';
 import { MyOrdersPage } from './pages/MyOrdersPage';
@@ -17,6 +19,7 @@ import { MyQuotesPage } from './pages/MyQuotesPage';
 import { MySchedulesPage } from './pages/MySchedulesPage';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
 import { PartnerRegisterPage } from './pages/PartnerRegisterPage';
+import { ProductDetailPage } from './pages/ProductDetailPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { ProviderDashboard } from './pages/ProviderDashboard';
 import { ProviderDetailPage } from './pages/ProviderDetailPage';
@@ -56,6 +59,12 @@ function parseLocationToRoute(): { view: string; param?: string } {
     return { view: 'provider-detail', param: providerMatch[1] };
   }
 
+  // 4.05 Product direct URL: /produto/:slug
+  const productMatch = window.location.pathname.match(/^\/(?:produto|product)\/([a-zA-Z0-9_-]+)/i);
+  if (productMatch) {
+    return { view: 'product-detail', param: productMatch[1] };
+  }
+
   // 4.1 Order confirmation direct URL: /pedido/:code
   const orderMatch = window.location.pathname.match(/^\/pedido\/([a-zA-Z0-9_-]+)/i);
   if (orderMatch) {
@@ -81,6 +90,7 @@ function parseLocationToRoute(): { view: string; param?: string } {
   if (pathname.includes('/servicos') || pathname.includes('/services')) return { view: 'services' };
   if (pathname.includes('/carrinho') || pathname.includes('/cart')) return { view: 'cart' };
   if (pathname.includes('/pedidos') || pathname.includes('/meus-pedidos')) return { view: 'my-orders' };
+  if (pathname.includes('/favoritos') || pathname.includes('/favorites')) return { view: 'favorites' };
   if (pathname.includes('/termos')) return { view: 'terms' };
   if (pathname.includes('/privacidade') || pathname.includes('/lgpd')) return { view: 'privacy' };
   if (pathname.includes('/regras-taxas') || pathname.includes('/taxas')) return { view: 'fees' };
@@ -148,6 +158,10 @@ function ShopCidadeApp() {
       newPath = '/painel';
     } else if (view === 'partner-register') {
       newPath = '/parceiro';
+    } else if (view === 'product-detail' && param) {
+      newPath = `/produto/${param}`;
+    } else if (view === 'favorites') {
+      newPath = '/favoritos';
     } else if (view === 'order-confirmation' && param) {
       newPath = `/pedido/${param}`;
     } else if (view === 'terms') {
@@ -210,6 +224,14 @@ function ShopCidadeApp() {
 
         {currentView === 'products' && (
           <ProductsPage initialCategory={viewParam} onNavigate={handleNavigate} />
+        )}
+
+        {currentView === 'product-detail' && viewParam && (
+          <ProductDetailPage productSlug={viewParam} onNavigate={handleNavigate} />
+        )}
+
+        {currentView === 'favorites' && (
+          <FavoritesPage onNavigate={handleNavigate} />
         )}
 
         {currentView === 'services' && (
@@ -285,9 +307,11 @@ export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <CartProvider>
-          <ShopCidadeApp />
-        </CartProvider>
+        <FavoritesProvider>
+          <CartProvider>
+            <ShopCidadeApp />
+          </CartProvider>
+        </FavoritesProvider>
       </AuthProvider>
     </ThemeProvider>
   );

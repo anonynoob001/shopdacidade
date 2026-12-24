@@ -38,6 +38,7 @@ import {
   Sliders,
   Sparkles,
   Store,
+  Tag,
   Terminal,
   Trash2,
   TrendingUp,
@@ -49,6 +50,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import React, { useEffect, useRef, useState } from 'react';
+import { CouponsManager } from '../components/CouponsManager';
 import { TwoFactorGate } from '../components/TwoFactorGate';
 import { TwoFactorQrCode } from '../components/TwoFactorQrCode';
 import { useAuth } from '../context/AuthContext';
@@ -474,7 +476,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [bannersList, setBannersList] = useState<PromotionalBanner[]>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [activeTab, setActiveTab] = useState<'kpis' | 'settings' | 'asaas' | 'plans' | 'stores' | 'users' | 'providers' | 'banners' | 'logs'>('kpis');
+  const [activeTab, setActiveTab] = useState<'kpis' | 'settings' | 'asaas' | 'plans' | 'coupons' | 'stores' | 'users' | 'providers' | 'banners' | 'logs'>('kpis');
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsSaveSuccess, setSettingsSaveSuccess] = useState(false);
@@ -505,9 +507,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [asaasHasWebhookToken, setAsaasHasWebhookToken] = useState(false);
   const [asaasWebhookTokenMasked, setAsaasWebhookTokenMasked] = useState('');
   const [asaasUsingEnvKey, setAsaasUsingEnvKey] = useState(false);
+  const [asaasEncryptionReady, setAsaasEncryptionReady] = useState(true);
   const [asaasCommissionPercent, setAsaasCommissionPercent] = useState('8.0');
   const [isSavingAsaas, setIsSavingAsaas] = useState(false);
   const [asaasSaveMessage, setAsaasSaveMessage] = useState('');
+  const [asaasSaveError, setAsaasSaveError] = useState('');
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
 
   // Service Commission Simulator (Óticas, Clínicas, Barbeiros, Manicures)
@@ -757,6 +761,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
           defaultCommissionPercent: number;
           apiKeyMasked: string;
           usingEnvKey?: boolean;
+          hasEncryptionKey?: boolean;
         }>('/api/payments/config');
         if (asaasRes) {
           setAsaasConfigured(Boolean(asaasRes.isConfigured));
@@ -765,6 +770,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
           setAsaasHasWebhookToken(Boolean(asaasRes.hasWebhookToken));
           setAsaasWebhookTokenMasked(asaasRes.webhookTokenMasked || '');
           setAsaasUsingEnvKey(Boolean(asaasRes.usingEnvKey));
+          if (typeof asaasRes.hasEncryptionKey === 'boolean') {
+            setAsaasEncryptionReady(asaasRes.hasEncryptionKey);
+          }
           setAsaasCommissionPercent(String(asaasRes.defaultCommissionPercent || 8.0));
         }
       } catch {
@@ -780,6 +788,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const handleSaveAsaas = async () => {
     setIsSavingAsaas(true);
     setAsaasSaveMessage('');
+    setAsaasSaveError('');
+    setAdminFeedback(null);
     try {
       const res = await apiRequest<{
         success: boolean;
@@ -787,6 +797,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         apiKeyMasked: string;
         hasWebhookToken: boolean;
         webhookTokenMasked: string;
+        usingEnvKey?: boolean;
+        hasEncryptionKey?: boolean;
         message?: string;
       }>('/api/payments/config', {
         method: 'POST',
@@ -802,13 +814,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         setAsaasApiKeyMasked(res.apiKeyMasked || '');
         setAsaasHasWebhookToken(Boolean(res.hasWebhookToken));
         setAsaasWebhookTokenMasked(res.webhookTokenMasked || '');
+        if (typeof res.usingEnvKey === 'boolean') {
+          setAsaasUsingEnvKey(res.usingEnvKey);
+        }
+        if (typeof res.hasEncryptionKey === 'boolean') {
+          setAsaasEncryptionReady(res.hasEncryptionKey);
+        }
       }
       setAsaasApiKey('');
       setAsaasWebhookToken('');
       setAsaasSaveMessage(res?.message || 'Configurações do Asaas salvas com segurança no servidor!');
       setTimeout(() => setAsaasSaveMessage(''), 4000);
     } catch (err: any) {
-      setAdminFeedback({ type: 'error', message: err?.message || 'Erro ao salvar configurações do Asaas.' });
+      const msg = err?.message || 'Erro ao salvar configurações do Asaas.';
+      setAsaasSaveError(msg);
+      setAdminFeedback({ type: 'error', message: msg });
     } finally {
       setIsSavingAsaas(false);
     }
@@ -1612,6 +1632,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         </button>
 
         <button
+          onClick={() => setActiveTab('coupons')}
+          className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'coupons' ? 'border-amber-500 text-slate-950 font-black' : 'border-transparent hover:text-slate-900'
+          }`}
+        >
+          <Tag className="w-4 h-4 text-emerald-600" />
+          Cupons & Campanhas
+        </button>
+
+        <button
           onClick={() => setActiveTab('stores')}
           className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
             activeTab === 'stores' ? 'border-amber-500 text-slate-950 font-black' : 'border-transparent hover:text-slate-900'
@@ -1682,6 +1712,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             <X className="w-4 h-4" />
           </button>
         </div>
+      )}
+
+      {/* TAB: COUPONS & CAMPAIGNS */}
+      {activeTab === 'coupons' && (
+        <CouponsManager
+          mode="admin"
+          stores={storesList.map(s => ({ id: s.id, name: s.name }))}
+        />
       )}
 
       {/* TAB: KPIS */}
@@ -2806,6 +2844,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             </div>
           </div>
 
+          {!asaasEncryptionReady && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-[11px] leading-relaxed flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <strong>Chave mestra pendente na Cloudflare:</strong> para salvar o <em>Client Secret</em> ou <em>Token do Webhook</em> criptografados, configure a variável secreta de criptografia do servidor nas variáveis de ambiente da Cloudflare Pages e faça um novo deploy.
+              </div>
+            </div>
+          )}
+
+          {!asaasEncryptionReady && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-[11px] leading-relaxed flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <strong>Chave mestra pendente na Cloudflare:</strong> para salvar o <em>Client Secret</em> ou <em>Token do Webhook</em> criptografados, configure a variável secreta de criptografia do servidor nas variáveis de ambiente da Cloudflare Pages e faça um novo deploy.
+              </div>
+            </div>
+          )}
+
           <div className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -3010,6 +3066,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 <strong className="text-slate-900">Segurança das chaves:</strong> a sua Chave de API é criptografada em <strong>AES-256-GCM</strong> no servidor e <strong>nunca</strong> é enviada de volta para o navegador nem exposta a lojistas/clientes. Se já estiver salva, deixe em branco quando quiser alterar apenas a comissão ou ambiente.
               </div>
 
+              {!asaasEncryptionReady && !asaasUsingEnvKey && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <strong className="block font-black text-amber-900">
+                      Configuração obrigatória na Cloudflare antes de salvar a chave de API
+                    </strong>
+                    <p>
+                      O servidor atual está sem a <strong>chave mestra de criptografia</strong> nas variáveis de ambiente, necessária para criptografar a chave do Asaas em AES-256-GCM antes de gravá-la no banco.
+                    </p>
+                    <p className="text-[11px] text-amber-900">
+                      Acesse <strong>Cloudflare Pages &gt; seu projeto &gt; Configurações &gt; Variáveis de ambiente</strong>, adicione a variável secreta de criptografia (tipo <em>Secret</em>, com uma senha longa aleatória) e publique um novo deploy — ou salve a chave da API diretamente como variável secreta lá. Veja o Checklist de Prontidão para os nomes exatos das variáveis.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!asaasEncryptionReady && !asaasUsingEnvKey && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <strong className="block font-black text-amber-900">
+                      Configuração obrigatória na Cloudflare antes de salvar a chave de API
+                    </strong>
+                    <p>
+                      O servidor atual está sem a <strong>chave mestra de criptografia</strong> nas variáveis de ambiente, necessária para criptografar a chave do Asaas em AES-256-GCM antes de gravá-la no banco.
+                    </p>
+                    <p className="text-[11px] text-amber-900">
+                      Acesse <strong>Cloudflare Pages &gt; seu projeto &gt; Configurações &gt; Variáveis de ambiente</strong>, adicione a variável secreta de criptografia (tipo <em>Secret</em>, com uma senha longa aleatória) e publique um novo deploy — ou salve a chave da API diretamente como variável secreta lá. Veja o Checklist de Prontidão para os nomes exatos das variáveis.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
@@ -3117,21 +3207,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               </div>
 
               {/* Action Buttons */}
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={handleSaveAsaas}
-                  disabled={isSavingAsaas}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-2 shadow-xs cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{isSavingAsaas ? 'Salvando...' : 'Salvar Configurações do Asaas'}</span>
-                </button>
+              <div className="space-y-2.5 pt-1">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleSaveAsaas}
+                    disabled={isSavingAsaas}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-2 shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{isSavingAsaas ? 'Salvando...' : 'Salvar Configurações do Asaas'}</span>
+                  </button>
 
-                {asaasSaveMessage && (
-                  <span className="text-xs font-bold text-emerald-600 flex items-center gap-1">
-                    <CheckCircle className="w-4 h-4" /> {asaasSaveMessage}
-                  </span>
+                  {asaasSaveMessage && (
+                    <span className="text-xs font-bold text-emerald-600 flex items-center gap-1">
+                      <CheckCircle className="w-4 h-4" /> {asaasSaveMessage}
+                    </span>
+                  )}
+                </div>
+
+                {asaasSaveError && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{asaasSaveError}</span>
+                  </div>
                 )}
               </div>
             </div>

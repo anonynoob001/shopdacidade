@@ -1,6 +1,7 @@
 // Shop da Cidade - Stores & Merchant Routes (Allowlisted Public Directory + 2FA-Enforced Merchant API)
 import { DatabaseAdapter } from '../db';
 import { ApiRequest, requireVerifiedStaff2FA } from '../router';
+import { createNotification, sendOrderEmailIfConfigured } from '../services/notify';
 import { checkEndpointRateLimit, extractClientIp } from '../utils/httpSecurity';
 import {
   formatPhoneBR,
@@ -624,6 +625,170 @@ export async function handleStoresRoutes(req: ApiRequest, db: DatabaseAdapter) {
     return { status: 200, data: { success: true, message: 'Produto desativado com sucesso.' } };
   }
 
+  // POST /api/merchant/products/:id/duplicate
+  const dupProdMatch = path.match(/^\/api\/merchant\/products\/([a-zA-Z0-9_-]+)\/duplicate$/);
+  if (method === 'POST' && dupProdMatch) {
+    const check = requireVerifiedStaff2FA(user, ['lojista', 'admin', 'superadmin']);
+    if (!check.ok) return check.response;
+
+    const store = await db.prepare('SELECT id, plan_id FROM stores WHERE user_id = ?').bind(user!.id).first<any>();
+    if (!store) return { status: 403, data: { error: 'Acesso negado.' } };
+
+    const planRow = await db
+      .prepare('SELECT name, product_limit FROM subscription_plans WHERE id = ?')
+      .bind(store.plan_id || 'plan_store_free')
+      .first<any>();
+    const maxProducts = Number(planRow?.product_limit) || 25;
+    const countRow = await db
+      .prepare('SELECT COUNT(*) as total FROM products WHERE store_id = ? AND is_active = 1')
+      .bind(store.id)
+      .first<{ total: number }>();
+
+    if ((countRow?.total || 0) >= maxProducts) {
+      return {
+        status: 403,
+        data: { error: `Limite de ${maxProducts} produtos ativos atingido no seu plano.` }
+      };
+    }
+
+    const orig = await db
+      .prepare('SELECT * FROM products WHERE id = ? AND store_id = ?')
+      .bind(dupProdMatch[1], store.id)
+      .first<any>();
+    if (!orig) return { status: 404, data: { error: 'Produto não encontrado.' } };
+
+    const newId = 'prod_' + crypto.randomUUID().slice(0, 10);
+    const copyName = `${orig.name} (Cópia)`.slice(0, 120);
+    const copySlug = `${slugifyText(copyName, 'produto')}-${Math.floor(100 + Math.random() * 900)}`;
+
+    await db
+      .prepare(`
+        INSERT INTO products (
+          id, store_id, category_id, name, slug, description, image_url,
+          sku, price, promotional_price, stock_quantity, is_active, weight_kg
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      `)
+      .bind(
+        newId,
+        store.id,
+        orig.category_id,
+        copyName,
+        copySlug,
+        orig.description || '',
+        orig.image_url,
+        orig.sku ? `${orig.sku}-C` : 'CAR-' + Math.floor(1000 + Math.random() * 9000),
+        orig.price,
+        orig.promotional_price || null,
+        orig.stock_quantity,
+        orig.weight_kg || 0.5
+      )
+      .run();
+
+    const created = await db.prepare('SELECT * FROM products WHERE id = ?').bind(newId).first();
+    return { status: 201, data: { success: true, product: created } };
+  }
+
+  // POST /api/merchant/products/bulk-import
+  if (method === 'POST' && path === '/api/merchant/products/bulk-import') {
+    const check = requireVerifiedStaff2FA(user, ['lojista', 'admin', 'superadmin']);
+    if (!check.ok) return check.response;
+
+    const store = await db.prepare('SELECT id, plan_id FROM stores WHERE user_id = ?').bind(user!.id).first<any>();
+    if (!store) return { status: 400, data: { error: 'Você ainda não possui uma loja cadastrada.' } };
+
+    const rows = Array.isArray(body?.products) ? body.products : [];
+    if (rows.length === 0) {
+      return { status: 400, data: { error: 'Envie ao menos uma linha de produto para importar.' } };
+    }
+    if (rows.length > 100) {
+      return { status: 400, data: { error: 'Limite de 100 produtos por importação.' } };
+    }
+
+    const [planRow, countRow, catsRes] = await Promise.all([
+      db.prepare('SELECT name, product_limit FROM subscription_plans WHERE id = ?').bind(store.plan_id || 'plan_store_free').first<any>(),
+      db.prepare('SELECT COUNT(*) as total FROM products WHERE store_id = ? AND is_active = 1').bind(store.id).first<{ total: number }>(),
+      db.prepare('SELECT id, name, slug FROM product_categories WHERE is_active = 1').all<{ id: string; name: string; slug: string }>()
+    ]);
+
+    const maxProducts = Number(planRow?.product_limit) || 25;
+    let currentCount = Number(countRow?.total || 0);
+    const categories = catsRes.results || [];
+    const fallbackCatId = categories[0]?.id || 'cat_construcao';
+
+    let imported = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      if (currentCount >= maxProducts) {
+        errors.push(`Linha ${i + 1}: limite de ${maxProducts} produtos ativos atingido.`);
+        skipped++;
+        continue;
+      }
+      const raw = rows[i] || {};
+      const pName = String(raw.name || '').trim().slice(0, 120);
+      const pPrice = Number(String(raw.price ?? '').replace(',', '.'));
+      const rawPromo = raw.promotional_price !== undefined && raw.promotional_price !== '' ? Number(String(raw.promotional_price).replace(',', '.')) : null;
+      const pStock = Math.max(0, parseInt(raw.stock_quantity) || 0);
+
+      if (!pName || Number.isNaN(pPrice) || pPrice <= 0) {
+        errors.push(`Linha ${i + 1}: nome ou preço inválido.`);
+        skipped++;
+        continue;
+      }
+      if (rawPromo !== null && (Number.isNaN(rawPromo) || rawPromo <= 0 || rawPromo >= pPrice)) {
+        errors.push(`Linha ${i + 1}: preço promocional inválido.`);
+        skipped++;
+        continue;
+      }
+
+      const catNeedle = String(raw.category || raw.category_id || '').trim().toLowerCase();
+      const matchedCat = categories.find(
+        c => c.id.toLowerCase() === catNeedle || c.slug.toLowerCase() === catNeedle || c.name.toLowerCase() === catNeedle
+      );
+      const catId = matchedCat?.id || fallbackCatId;
+
+      let safeImg = '';
+      if (raw.image_url) {
+        const chk = validateSafeExternalImageUrl(String(raw.image_url));
+        if (chk.valid && chk.url) safeImg = chk.url;
+      }
+
+      const prodId = 'prod_' + crypto.randomUUID().slice(0, 10);
+      const slug = `${slugifyText(pName, 'produto')}-${Math.floor(100 + Math.random() * 900)}`;
+
+      await db
+        .prepare(`
+          INSERT INTO products (
+            id, store_id, category_id, name, slug, description, image_url, sku,
+            price, promotional_price, stock_quantity, is_active, weight_kg
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0.5)
+        `)
+        .bind(
+          prodId,
+          store.id,
+          catId,
+          pName,
+          slug,
+          String(raw.description || '').trim().slice(0, 600),
+          safeImg || null,
+          String(raw.sku || '').trim().slice(0, 40) || 'CAR-' + Math.floor(1000 + Math.random() * 9000),
+          Number(pPrice.toFixed(2)),
+          rawPromo ? Number(rawPromo.toFixed(2)) : null,
+          pStock
+        )
+        .run();
+
+      imported++;
+      currentCount++;
+    }
+
+    return {
+      status: 200,
+      data: { success: true, imported, skipped, errors: errors.slice(0, 15) }
+    };
+  }
+
   // GET /api/merchant/orders
   if (method === 'GET' && path === '/api/merchant/orders') {
     const check = requireVerifiedStaff2FA(user, ['lojista', 'admin', 'superadmin']);
@@ -670,7 +835,14 @@ export async function handleStoresRoutes(req: ApiRequest, db: DatabaseAdapter) {
     }
 
     const currentSub = await db
-      .prepare('SELECT id, status FROM sub_orders WHERE id = ? AND store_id = ?')
+      .prepare(`
+        SELECT so.id, so.status, so.sub_order_code, o.order_code, o.user_id as customer_user_id,
+               o.customer_email, s.name as store_name
+        FROM sub_orders so
+        JOIN orders o ON o.id = so.order_id
+        JOIN stores s ON s.id = so.store_id
+        WHERE so.id = ? AND so.store_id = ?
+      `)
       .bind(subOrderId, store.id)
       .first<any>();
     if (!currentSub) {
@@ -690,6 +862,31 @@ export async function handleStoresRoutes(req: ApiRequest, db: DatabaseAdapter) {
       for (const it of items || []) {
         await db.prepare('UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?').bind(it.quantity, it.product_id).run();
       }
+    }
+
+    const statusLabelMap: Record<string, string> = {
+      pending: 'Aguardando confirmação',
+      preparing: 'Em preparação',
+      ready_for_pickup: 'Pronto para retirada',
+      out_for_delivery: 'Saiu para entrega',
+      delivered: 'Entregue',
+      cancelled: 'Cancelado'
+    };
+    const friendlyStatus = statusLabelMap[status] || status;
+
+    await createNotification(db, {
+      userId: currentSub.customer_user_id,
+      title: `Pedido ${currentSub.order_code}: ${friendlyStatus}`,
+      message: `A loja ${currentSub.store_name} atualizou o status do seu pedido para "${friendlyStatus}".${status === 'delivered' ? ' Avalie a sua experiência!' : ''}`,
+      linkUrl: `/pedido/${currentSub.order_code}`
+    });
+
+    if (currentSub.customer_email) {
+      await sendOrderEmailIfConfigured({
+        to: currentSub.customer_email,
+        subject: `Pedido ${currentSub.order_code} - ${friendlyStatus}`,
+        text: `Olá! A loja ${currentSub.store_name} atualizou o seu pedido ${currentSub.order_code} para: ${friendlyStatus}.`
+      });
     }
 
     return { status: 200, data: { success: true, status } };

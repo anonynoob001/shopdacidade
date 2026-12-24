@@ -36,6 +36,7 @@ import {
   Sliders,
   Sparkles,
   Store as StoreIcon,
+  Tag,
   Trash2,
   TrendingUp,
   Truck,
@@ -46,6 +47,7 @@ import {
   X
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import { CouponsManager } from '../components/CouponsManager';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, CANAA_NEIGHBORHOODS, formatBRL, formatDateBR, STORE_CATEGORIES, uploadImageToServer } from '../services/api';
 import { playNewOrderChime } from '../utils/audioAlert';
@@ -126,9 +128,21 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<SubOrder[]>([]);
   const [analytics, setAnalytics] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'orders' | 'products' | 'store-url' | 'analytics' | 'settings' | 'plans' | 'security'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'products' | 'coupons' | 'store-url' | 'analytics' | 'settings' | 'plans' | 'security'>('orders');
   const [isLoading, setIsLoading] = useState(true);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  // Productivity tools: Inline quick edit, duplicate & CSV bulk import
+  const [quickEditId, setQuickEditId] = useState<string | null>(null);
+  const [quickPrice, setQuickPrice] = useState('');
+  const [quickStock, setQuickStock] = useState('');
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+  const [showCsvModal, setShowCsvModal] = useState(false);
+  const [csvRows, setCsvRows] = useState<Array<Record<string, string>>>([]);
+  const [csvImporting, setCsvImporting] = useState(false);
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const [csvResult, setCsvResult] = useState<{ imported: number; skipped: number; errors: string[] } | null>(null);
 
   // Sound alerts
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
@@ -465,6 +479,145 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
       await loadMerchantData();
     } catch (err: any) {
       setDashboardNotice({ type: 'error', message: err?.message || 'Falha ao excluir produto.' });
+    }
+  };
+
+  const handleDuplicateProduct = async (prodId: string) => {
+    setDuplicatingId(prodId);
+    setDashboardNotice(null);
+    try {
+      await apiRequest(`/api/merchant/products/${prodId}/duplicate`, { method: 'POST' });
+      setDashboardNotice({ type: 'success', message: 'Produto duplicado com sucesso!' });
+      setTimeout(() => setDashboardNotice(null), 3000);
+      await loadMerchantData();
+    } catch (err: any) {
+      setDashboardNotice({ type: 'error', message: err?.message || 'Não foi possível duplicar o produto.' });
+    } finally {
+      setDuplicatingId(null);
+    }
+  };
+
+  const handleStartQuickEdit = (prod: Product) => {
+    setQuickEditId(prod.id);
+    setQuickPrice(String(prod.price ?? ''));
+    setQuickStock(String(prod.stock_quantity ?? 0));
+  };
+
+  const handleSaveQuickEdit = async (prodId: string) => {
+    const parsedPrice = Number(String(quickPrice).replace(',', '.'));
+    const parsedStock = parseInt(quickStock, 10);
+    if (Number.isNaN(parsedPrice) || parsedPrice <= 0) {
+      setDashboardNotice({ type: 'error', message: 'Informe um preço válido maior que zero.' });
+      return;
+    }
+    if (Number.isNaN(parsedStock) || parsedStock < 0) {
+      setDashboardNotice({ type: 'error', message: 'O estoque não pode ser negativo.' });
+      return;
+    }
+    setQuickSaving(true);
+    setDashboardNotice(null);
+    try {
+      await apiRequest(`/api/merchant/products/${prodId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ price: parsedPrice, stock_quantity: parsedStock })
+      });
+      setQuickEditId(null);
+      setDashboardNotice({ type: 'success', message: 'Preço e estoque atualizados!' });
+      setTimeout(() => setDashboardNotice(null), 2500);
+      await loadMerchantData();
+    } catch (err: any) {
+      setDashboardNotice({ type: 'error', message: err?.message || 'Falha ao atualizar produto.' });
+    } finally {
+      setQuickSaving(false);
+    }
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const header = 'nome;categoria;preco;preco_promo;estoque;sku;descricao';
+    const sample = 'Cabo USB-C Turbo;Informática;39.90;29.90;25;CAB-001;Cabo reforçado 1,5m carga rápida';
+    const blob = new Blob([`\uFEFF${header}\n${sample}\n`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'modelo-produtos-shop-da-cidade.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setCsvError(null);
+    setCsvResult(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = (await file.text()).replace(/^\uFEFF/, '');
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      if (lines.length < 2) {
+        setCsvError('O arquivo CSV precisa ter cabeçalho e pelo menos 1 linha de produto.');
+        setCsvRows([]);
+        return;
+      }
+      const sep = lines[0].includes(';') ? ';' : ',';
+      const splitLine = (line: string) => {
+        const cols: string[] = [];
+        let cur = '';
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            inQuotes = !inQuotes;
+          } else if (ch === sep && !inQuotes) {
+            cols.push(cur.trim());
+            cur = '';
+          } else {
+            cur += ch;
+          }
+        }
+        cols.push(cur.trim());
+        return cols;
+      };
+      const headers = splitLine(lines[0]).map(h => h.toLowerCase());
+      const parsed: Array<Record<string, string>> = [];
+      for (let i = 1; i < Math.min(lines.length, 101); i++) {
+        const cols = splitLine(lines[i]);
+        const row: Record<string, string> = {};
+        headers.forEach((h, idx) => {
+          row[h] = cols[idx] ?? '';
+        });
+        parsed.push({
+          name: row.nome || row.name || '',
+          category: row.categoria || row.category || '',
+          price: row.preco || row.price || '',
+          promotional_price: row.preco_promo || row.promotional_price || '',
+          stock_quantity: row.estoque || row.stock_quantity || '1',
+          sku: row.sku || '',
+          description: row.descricao || row.description || '',
+          image_url: row.imagem || row.image_url || ''
+        });
+      }
+      setCsvRows(parsed);
+    } catch {
+      setCsvError('Não foi possível ler o arquivo CSV.');
+      setCsvRows([]);
+    }
+  };
+
+  const handleImportCsv = async () => {
+    if (csvRows.length === 0) return;
+    setCsvImporting(true);
+    setCsvError(null);
+    setCsvResult(null);
+    try {
+      const res = await apiRequest<{ imported: number; skipped: number; errors: string[] }>(
+        '/api/merchant/products/bulk-import',
+        { method: 'POST', body: JSON.stringify({ products: csvRows }) }
+      );
+      setCsvResult({ imported: res.imported || 0, skipped: res.skipped || 0, errors: res.errors || [] });
+      await loadMerchantData();
+    } catch (err: any) {
+      setCsvError(err?.message || 'Erro ao importar produtos.');
+    } finally {
+      setCsvImporting(false);
     }
   };
 
@@ -820,6 +973,16 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
         </button>
 
         <button
+          onClick={() => setActiveTab('coupons')}
+          className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'coupons' ? 'border-amber-500 text-slate-950 font-black' : 'border-transparent hover:text-slate-900'
+          }`}
+        >
+          <Tag className="w-4 h-4 text-amber-500" />
+          Cupons de Desconto
+        </button>
+
+        <button
           onClick={() => setActiveTab('store-url')}
           className={`pb-3 border-b-2 transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
             activeTab === 'store-url' ? 'border-amber-500 text-slate-950 font-black' : 'border-transparent hover:text-slate-900'
@@ -1139,45 +1302,221 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({ onNavigate
       {/* TAB: PRODUCTS */}
       {activeTab === 'products' && (
         <div className="space-y-4">
-          <div className="flex justify-between items-center">
-            <h3 className="font-bold text-sm text-slate-900">Catálogo de Produtos Cadastrados</h3>
-            <button
-              onClick={() => handleOpenProdModal()}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              <Plus className="w-4 h-4" /> Novo Produto
-            </button>
+          <div className="flex flex-wrap justify-between items-center gap-3">
+            <div>
+              <h3 className="font-bold text-sm text-slate-900">Catálogo de Produtos Cadastrados</h3>
+              <p className="text-[11px] text-slate-500">Use edição rápida para ajustar preço/estoque, duplique itens ou importe uma planilha CSV.</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCsvModal(true);
+                  setCsvRows([]);
+                  setCsvError(null);
+                  setCsvResult(null);
+                }}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <Upload className="w-4 h-4 text-emerald-700" /> Importar CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenProdModal()}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <Plus className="w-4 h-4" /> Novo Produto
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {products.map(prod => (
-              <div key={prod.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex gap-3">
-                <img src={prod.image_url} alt="" className="w-20 h-20 rounded-xl object-cover bg-slate-100 shrink-0" />
-                <div className="flex-1 flex flex-col justify-between">
-                  <div>
-                    <h4 className="font-bold text-xs text-slate-900 line-clamp-1">{prod.name}</h4>
-                    <span className="text-xs font-black text-emerald-700 block mt-0.5">{formatBRL(prod.price)}</span>
-                    <span className="text-[10px] text-slate-400">Estoque: {prod.stock_quantity} un</span>
-                  </div>
-                  <div className="flex items-center gap-2 pt-2">
-                    <button
-                      onClick={() => handleOpenProdModal(prod)}
-                      className="text-slate-600 hover:text-slate-900 font-semibold text-xs flex items-center gap-1 cursor-pointer"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" /> Editar
-                    </button>
-                    <button
-                      onClick={() => handleDeleteProduct(prod.id)}
-                      className="text-rose-600 hover:text-rose-700 font-semibold text-xs flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> Excluir
-                    </button>
+            {products.map(prod => {
+              const isQuickEditing = quickEditId === prod.id;
+              return (
+                <div key={prod.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex gap-3">
+                  <img src={prod.image_url} alt="" className="w-20 h-20 rounded-xl object-cover bg-slate-100 shrink-0" />
+                  <div className="flex-1 min-w-0 flex flex-col justify-between">
+                    <div>
+                      <h4 className="font-bold text-xs text-slate-900 line-clamp-1">{prod.name}</h4>
+                      {isQuickEditing ? (
+                        <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={quickPrice}
+                            onChange={e => setQuickPrice(e.target.value)}
+                            aria-label="Preço rápido"
+                            placeholder="Preço"
+                            className="px-2 py-1 rounded-lg border border-slate-300 text-xs tabular-nums focus:outline-none focus:border-emerald-600"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            value={quickStock}
+                            onChange={e => setQuickStock(e.target.value)}
+                            aria-label="Estoque rápido"
+                            placeholder="Estoque"
+                            className="px-2 py-1 rounded-lg border border-slate-300 text-xs tabular-nums focus:outline-none focus:border-emerald-600"
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          <span className="text-xs font-black text-emerald-700 block mt-0.5 tabular-nums">{formatBRL(prod.price)}</span>
+                          <span className="text-[10px] text-slate-400 tabular-nums">Estoque: {prod.stock_quantity} un</span>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-2">
+                      {isQuickEditing ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={quickSaving}
+                            onClick={() => handleSaveQuickEdit(prod.id)}
+                            className="text-emerald-700 hover:text-emerald-800 font-bold text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" /> {quickSaving ? '...' : 'Salvar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setQuickEditId(null)}
+                            className="text-slate-500 hover:text-slate-700 font-semibold text-xs cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleStartQuickEdit(prod)}
+                            className="text-emerald-700 hover:text-emerald-800 font-semibold text-xs cursor-pointer"
+                            title="Alterar preço e estoque rapidamente"
+                          >
+                            Rápido
+                          </button>
+                          <button
+                            type="button"
+                            disabled={duplicatingId === prod.id}
+                            onClick={() => handleDuplicateProduct(prod.id)}
+                            className="text-slate-600 hover:text-slate-900 font-semibold text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            title="Criar cópia deste produto"
+                          >
+                            <Copy className="w-3 h-3" /> {duplicatingId === prod.id ? '...' : 'Duplicar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenProdModal(prod)}
+                            className="text-slate-600 hover:text-slate-900 font-semibold text-xs flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit2 className="w-3 h-3" /> Editar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProduct(prod.id)}
+                            className="text-rose-600 hover:text-rose-700 font-semibold text-xs flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" /> Excluir
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
+
+          {/* CSV Bulk Import Modal */}
+          {showCsvModal && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-6 space-y-4 shadow-2xl">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">Importar produtos em lote (CSV)</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Suba até 100 produtos por vez usando planilha separada por ponto e vírgula (;) ou vírgula (,).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCsvModal(false)}
+                    className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                  <span className="text-slate-600">Colunas: nome, categoria, preco, preco_promo, estoque, sku, descricao</span>
+                  <button
+                    type="button"
+                    onClick={handleDownloadCsvTemplate}
+                    className="shrink-0 inline-flex items-center gap-1 font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Modelo
+                  </button>
+                </div>
+
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleCsvFileChange}
+                  className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-slate-900 file:text-white file:font-bold file:cursor-pointer"
+                />
+
+                {csvRows.length > 0 && (
+                  <p className="text-xs font-semibold text-slate-700">
+                    {csvRows.length} {csvRows.length === 1 ? 'linha pronta' : 'linhas prontas'} para importar.
+                  </p>
+                )}
+
+                {csvError && <p className="text-xs font-semibold text-rose-600">{csvError}</p>}
+
+                {csvResult && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1">
+                    <p className="font-bold text-emerald-800">
+                      Importação concluída: {csvResult.imported} importados, {csvResult.skipped} ignorados.
+                    </p>
+                    {csvResult.errors.length > 0 && (
+                      <ul className="text-[11px] text-rose-700 list-disc pl-4 space-y-0.5">
+                        {csvResult.errors.slice(0, 5).map((err, i) => (
+                          <li key={i}>{err}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCsvModal(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={csvRows.length === 0 || csvImporting}
+                    onClick={handleImportCsv}
+                    className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {csvImporting ? 'Importando...' : `Importar ${csvRows.length || ''} produtos`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
+      )}
+
+      {/* TAB: COUPONS */}
+      {activeTab === 'coupons' && (
+        <CouponsManager mode="merchant" />
       )}
 
       {/* TAB: ANALYTICS */}

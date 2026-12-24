@@ -79,10 +79,19 @@ export function getStoreStatus(store: Store): StoreStatusResult {
   if (store.opening_hours_json) {
     const schedule = parseStoreSchedule(store.opening_hours_json);
     const now = new Date();
-    // Get time in Brazil/Pará timezone
+    // Get time & weekday in Brazil/Pará timezone (America/Belem)
     const nowStr = now.toLocaleTimeString('pt-BR', { timeZone: 'America/Belem', hour12: false, hour: '2-digit', minute: '2-digit' });
-    const dayOfWeek = now.getDay(); // 0 is Sunday
-    const todayKey = DAY_INDEX_MAP[dayOfWeek];
+    const weekdayShort = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Belem', weekday: 'short' }).format(now).toLowerCase();
+    const weekdayMap: Record<string, keyof WeeklySchedule> = {
+      sun: 'domingo',
+      mon: 'segunda',
+      tue: 'terca',
+      wed: 'quarta',
+      thu: 'quinta',
+      fri: 'sexta',
+      sat: 'sabado'
+    };
+    const todayKey = weekdayMap[weekdayShort] || DAY_INDEX_MAP[now.getDay()];
     const todaySchedule = schedule[todayKey];
 
     if (!todaySchedule || !todaySchedule.isOpen) {
@@ -90,7 +99,7 @@ export function getStoreStatus(store: Store): StoreStatusResult {
         isOpen: false,
         statusText: 'Fechado hoje',
         badgeColorClass: 'bg-slate-700 text-slate-200',
-        scheduleDetail: `Fechado aos domingos e feriados`
+        scheduleDetail: `Sem atendimento hoje (${DAY_NAMES[todayKey]})`
       };
     }
 

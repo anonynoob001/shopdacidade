@@ -10,8 +10,10 @@ import {
   ShieldCheck,
   ShoppingBag,
   Store,
+  Tag,
   Trash2,
-  Truck
+  Truck,
+  X
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { FreeShippingProgressBar } from '../components/FreeShippingProgressBar';
@@ -55,6 +57,17 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Coupon state (authoritatively re-evaluated on server)
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    description?: string;
+    discountAmount: number;
+    freeShipping: boolean;
+  } | null>(null);
+  const [couponLoading, setCouponLoading] = useState(false);
+  const [couponFeedback, setCouponFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -108,7 +121,55 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
   }
 
   const effectiveDeliveryTotal = deliveryType === 'pickup' ? 0 : totalDeliveryAmount;
-  const finalTotal = totalProductsAmount + effectiveDeliveryTotal;
+  const effectiveDiscount = appliedCoupon ? Math.min(appliedCoupon.discountAmount, totalProductsAmount + effectiveDeliveryTotal) : 0;
+  const finalTotal = Math.max(0, Number((totalProductsAmount + effectiveDeliveryTotal - effectiveDiscount).toFixed(2)));
+
+  const handleApplyCoupon = async () => {
+    const clean = couponInput.trim().toUpperCase();
+    if (!clean) return;
+    setCouponLoading(true);
+    setCouponFeedback(null);
+    try {
+      const res = await apiRequest<{
+        valid: boolean;
+        discountAmount: number;
+        freeShipping: boolean;
+        coupon?: { code: string; description?: string };
+        error?: string;
+      }>('/api/coupons/validate', {
+        method: 'POST',
+        body: JSON.stringify({
+          code: clean,
+          delivery_type: deliveryType,
+          neighborhood,
+          customer_email: customerEmail.trim() || undefined,
+          items: items.map(it => ({ product_id: it.product_id, quantity: it.quantity }))
+        })
+      });
+      if (!res.valid || !res.coupon) {
+        setAppliedCoupon(null);
+        setCouponFeedback({ type: 'error', text: res.error || 'Cupom inválido para este carrinho.' });
+      } else {
+        setAppliedCoupon({
+          code: res.coupon.code,
+          description: res.coupon.description,
+          discountAmount: Number(res.discountAmount || 0),
+          freeShipping: Boolean(res.freeShipping)
+        });
+        setCouponFeedback({
+          type: 'success',
+          text: res.freeShipping
+            ? `Cupom ${res.coupon.code} aplicado: frete grátis!`
+            : `Cupom ${res.coupon.code} aplicado: -${formatBRL(Number(res.discountAmount || 0))}`
+        });
+      }
+    } catch (err: any) {
+      setAppliedCoupon(null);
+      setCouponFeedback({ type: 'error', text: err?.message || 'Não foi possível validar o cupom.' });
+    } finally {
+      setCouponLoading(false);
+    }
+  };
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -152,6 +213,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
         } : null,
         payment_method: paymentMethod,
         installments: paymentMethod === 'credit_card' ? installments : 1,
+        coupon_code: appliedCoupon?.code || undefined,
         items: items.map(it => ({
           product_id: it.product_id,
           quantity: it.quantity,
@@ -616,20 +678,71 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
             className="rounded-2xl border border-white/10 p-5 space-y-4 text-white shadow-xl transition-colors"
           >
             <h3 className="font-bold text-base tracking-tight">Resumo do Pedido</h3>
+
+            {/* Coupon Input */}
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5 text-amber-400" /> Cupom de desconto
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={couponInput}
+                  onChange={e => setCouponInput(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))}
+                  placeholder="EX: BEMVINDO10"
+                  className="flex-1 px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs font-bold tracking-wide text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-400"
+                />
+                {appliedCoupon ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAppliedCoupon(null);
+                      setCouponInput('');
+                      setCouponFeedback(null);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold text-white cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <X className="w-3.5 h-3.5" /> Remover
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={couponLoading || !couponInput.trim()}
+                    onClick={handleApplyCoupon}
+                    className="px-3.5 py-2 rounded-xl bg-white text-slate-900 hover:bg-slate-100 text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {couponLoading ? '...' : 'Aplicar'}
+                  </button>
+                )}
+              </div>
+              {couponFeedback && (
+                <p className={`text-[11px] font-semibold ${couponFeedback.type === 'success' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {couponFeedback.text}
+                </p>
+              )}
+            </div>
+
             <div className="space-y-2 text-xs text-slate-300">
               <div className="flex justify-between">
                 <span>Subtotal dos produtos</span>
-                <span className="font-bold text-white">{formatBRL(totalProductsAmount)}</span>
+                <span className="font-bold text-white tabular-nums">{formatBRL(totalProductsAmount)}</span>
               </div>
               <div className="flex justify-between">
                 <span>Taxas de entrega somadas</span>
-                <span className="font-bold text-white">
+                <span className="font-bold text-white tabular-nums">
                   {deliveryType === 'pickup' ? 'R$ 0,00 (Retirada)' : formatBRL(effectiveDeliveryTotal)}
                 </span>
               </div>
+              {effectiveDiscount > 0 && (
+                <div className="flex justify-between text-emerald-300">
+                  <span>Desconto ({appliedCoupon?.code})</span>
+                  <span className="font-bold tabular-nums">-{formatBRL(effectiveDiscount)}</span>
+                </div>
+              )}
               <div className="pt-3 border-t border-white/10 flex justify-between items-baseline">
                 <span className="text-sm font-bold text-white">Total calculado no servidor:</span>
-                <span style={{ color: 'var(--theme-accent)' }} className="text-xl font-black">{formatBRL(finalTotal)}</span>
+                <span style={{ color: 'var(--theme-accent)' }} className="text-xl font-black tabular-nums">{formatBRL(finalTotal)}</span>
               </div>
             </div>
 

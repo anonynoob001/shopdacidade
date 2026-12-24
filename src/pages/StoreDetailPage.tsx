@@ -20,9 +20,11 @@ import {
   X
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
+import { FavoriteButton } from '../components/FavoriteButton';
+import { ReviewsSection } from '../components/ReviewsSection';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
-import { apiRequest, formatBRL, formatDateBR } from '../services/api';
+import { apiRequest, formatBRL } from '../services/api';
 import { getStoreStatus } from '../utils/storeSchedule';
 import { Product, Review, Store } from '../worker/types';
 
@@ -284,6 +286,8 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
                 </button>
               )}
             </div>
+
+            <FavoriteButton targetType="store" targetId={store.id} size="md" />
 
             <button
               type="button"
@@ -790,12 +794,18 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
                   className="rounded-xl sm:rounded-2xl border overflow-hidden shadow-2xs hover:shadow-md transition-all duration-200 flex flex-col justify-between group"
                 >
                   {/* Square Product Image */}
-                  <div className="relative aspect-square bg-slate-50 overflow-hidden">
+                  <div
+                    onClick={() => onNavigate('product-detail', prod.slug || prod.id)}
+                    className="relative aspect-square bg-slate-50 overflow-hidden cursor-pointer"
+                  >
                     <img
                       src={prod.image_url}
                       alt={prod.name}
                       className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                     />
+                    <div className="absolute top-2 left-2 z-10">
+                      <FavoriteButton targetType="product" targetId={prod.id} />
+                    </div>
                     {hasPromo && discountPct > 0 && (
                       <span
                         style={{
@@ -819,7 +829,10 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
 
                   {/* Card Details (Clean Shopee-style Density) */}
                   <div className="p-2.5 sm:p-3.5 flex-1 flex flex-col justify-between gap-2">
-                    <h3 className="text-xs sm:text-sm font-medium text-[var(--theme-text-primary)] line-clamp-2 leading-snug">
+                    <h3
+                      onClick={() => onNavigate('product-detail', prod.slug || prod.id)}
+                      className="text-xs sm:text-sm font-medium text-[var(--theme-text-primary)] line-clamp-2 leading-snug cursor-pointer"
+                    >
                       <span
                         style={{
                           backgroundColor: 'var(--theme-accent)',
@@ -875,40 +888,15 @@ export const StoreDetailPage: React.FC<StoreDetailPageProps> = ({ storeSlug, onN
           </div>
         )}
 
-        {/* 5. STORE REVIEWS */}
-        {reviews.length > 0 && (
-          <div style={{ borderColor: 'var(--theme-card-border)' }} className="pt-6 border-t space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm sm:text-base font-bold text-[var(--theme-text-primary)]">Avaliações dos Clientes ({reviews.length})</h3>
-              <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-600">
-                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" /> {averageRating} de 5.0
-              </span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {reviews.map(rev => (
-                <div
-                  key={rev.id}
-                  style={{
-                    backgroundColor: 'var(--theme-card-bg)',
-                    borderColor: 'var(--theme-card-border)'
-                  }}
-                  className="p-3.5 rounded-2xl border shadow-2xs space-y-1.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-[var(--theme-text-primary)]">{rev.user_name || 'Cliente de Canaã'}</span>
-                    <div className="flex items-center text-amber-400">
-                      {Array.from({ length: rev.rating }).map((_, i) => (
-                        <Star key={i} className="w-3 h-3 fill-amber-400" />
-                      ))}
-                    </div>
-                  </div>
-                  <p className="text-xs text-[var(--theme-text-secondary)] italic">"{rev.comment}"</p>
-                  <span className="text-[10px] text-[var(--theme-text-secondary)] opacity-75 block">{formatDateBR(rev.created_at)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        {/* 5. STORE REVIEWS (Interactive) */}
+        <div className="pt-4">
+          <ReviewsSection
+            targetType="store"
+            targetId={store.id}
+            targetName={store.name}
+            title={`Avaliações de ${store.name}`}
+          />
+        </div>
       </main>
 
       {/* 6. FLOATING BOTTOM BAR FOR MOBILE CHECKOUT */}

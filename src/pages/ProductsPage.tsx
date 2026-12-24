@@ -1,6 +1,7 @@
 // Shop Carajás - Products Catalog Page
-import { ArrowLeft, Check, Plus, Search, ShoppingBag } from 'lucide-react';
+import { ArrowLeft, Check, Plus, Search, ShoppingBag, Star } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { FavoriteButton } from '../components/FavoriteButton';
 import { useCart } from '../context/CartContext';
 import { apiRequest, formatBRL } from '../services/api';
 import { Product } from '../worker/types';
@@ -225,9 +226,12 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ initialCategory, onN
                 className="rounded-2xl border overflow-hidden shadow-xs hover:shadow-md hover:-translate-y-0.5 transition duration-200 flex flex-col justify-between group"
               >
                 <div
-                  onClick={() => onNavigate('store-detail', product.store_slug)}
+                  onClick={() => onNavigate('product-detail', product.slug || product.id)}
                   className="relative aspect-square bg-slate-100 overflow-hidden cursor-pointer"
                 >
+                  <div className="absolute top-2.5 right-2.5 z-10">
+                    <FavoriteButton targetType="product" targetId={product.id} />
+                  </div>
                   {!brokenImages[product.id] && product.image_url ? (
                     <img
                       src={product.image_url}
@@ -274,11 +278,20 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ initialCategory, onN
                       {product.store_name}
                     </button>
                     <h3
-                      onClick={() => onNavigate('store-detail', product.store_slug)}
+                      onClick={() => onNavigate('product-detail', product.slug || product.id)}
                       className="font-semibold text-xs sm:text-sm text-[var(--theme-text-primary)] line-clamp-2 mt-0.5 leading-snug cursor-pointer hover:text-[var(--theme-primary)] transition"
                     >
                       {product.name}
                     </h3>
+                    {Number((product as any).total_reviews || 0) > 0 && (
+                      <div className="flex items-center gap-1 mt-1 text-[11px] text-[var(--theme-text-secondary)] tabular-nums">
+                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                        <span className="font-bold text-[var(--theme-text-primary)]">
+                          {Number((product as any).rating_average || 0).toFixed(1)}
+                        </span>
+                        <span>({(product as any).total_reviews})</span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-2.5">

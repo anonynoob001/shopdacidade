@@ -17,8 +17,10 @@ import {
   X
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { FavoriteButton } from '../components/FavoriteButton';
+import { ReviewsSection } from '../components/ReviewsSection';
 import { useAuth } from '../context/AuthContext';
-import { apiRequest, CANAA_NEIGHBORHOODS, formatBRL, formatDateBR } from '../services/api';
+import { apiRequest, CANAA_NEIGHBORHOODS, formatBRL } from '../services/api';
 import { Review, ServiceProvider } from '../worker/types';
 
 interface ProviderDetailPageProps {
@@ -277,6 +279,7 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
                 {revealingContact ? 'Carregando...' : user ? 'Ver WhatsApp do Profissional' : 'Entrar para ver WhatsApp'}
               </button>
             ) : null}
+            <FavoriteButton targetType="provider" targetId={provider.id} label="Salvar prestador" className="justify-center" />
           </div>
         </div>
 
@@ -311,30 +314,13 @@ export const ProviderDetailPage: React.FC<ProviderDetailPageProps> = ({ provider
         </div>
       </div>
 
-      {/* Avaliações Verificadas */}
-      <div className="bg-[var(--theme-card-bg)] rounded-3xl border border-[var(--theme-card-border)] p-6 sm:p-8 shadow-xs space-y-4">
-        <h3 className="text-lg font-bold text-[var(--theme-text-primary)]">Avaliações Verificadas ({reviews.length})</h3>
-        {reviews.length === 0 ? (
-          <p className="text-xs text-[var(--theme-text-secondary)]">Este prestador ainda não possui avaliações públicas registradas.</p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {reviews.map(r => (
-              <div key={r.id} className="p-4 rounded-xl bg-[var(--theme-page-bg)] border border-[var(--theme-card-border)] space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-[var(--theme-text-primary)]">{r.user_name || 'Morador de Canaã'}</span>
-                  <div className="flex items-center text-amber-500">
-                    {Array.from({ length: r.rating }).map((_, i) => (
-                      <Star key={i} className="w-3.5 h-3.5 fill-amber-400" />
-                    ))}
-                  </div>
-                </div>
-                <p className="text-[var(--theme-text-secondary)] italic">"{r.comment}"</p>
-                <span className="text-[10px] text-[var(--theme-text-secondary)] opacity-80 block">{formatDateBR(r.created_at)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* Avaliações Verificadas (Interativo) */}
+      <ReviewsSection
+        targetType="provider"
+        targetId={provider.id}
+        targetName={provider.business_name}
+        title="Avaliações do profissional"
+      />
 
       {/* MODAL: Solicitar Orçamento */}
       {isQuoteOpen && (

@@ -80,6 +80,14 @@ export async function generateLocalPixQrDataUrl(pixPayload: string): Promise<str
   try {
     return await QRCode.toDataURL(pixPayload, { width: 260, margin: 1 });
   } catch {
+    try {
+      const svg = await QRCode.toString(pixPayload, { type: 'svg', width: 260, margin: 1 });
+      if (svg) {
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+      }
+    } catch {
+      // Ignore fallback failure
+    }
     return '';
   }
 }

@@ -2,7 +2,9 @@
 import { DatabaseAdapter } from '../db';
 import { ApiRequest, requireVerifiedStaff2FA } from '../router';
 import { AsaasService, AsaasSplitRule, generateLocalPixQrDataUrl, getAsaasConfig } from '../services/asaas';
+import { createNotification, sendOrderEmailIfConfigured } from '../services/notify';
 import { constantTimeEqual } from '../services/secrets';
+import { evaluateCouponForCart } from './community';
 import {
   buildCookieHeader,
   checkEndpointRateLimit,
@@ -72,6 +74,7 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
       credit_card,
       installments = 1,
       items = [],
+      coupon_code,
       notes
     } = body || {};
 
@@ -128,7 +131,7 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
                s.street as store_street, s.number as store_number, s.neighborhood as store_neighborhood,
                s.neighborhood_fees_json, s.asaas_wallet_id, s.plan_id,
                COALESCE(sp.commission_discount_percent, 0) as plan_commission_discount,
-               s.is_open, s.status as store_status
+               s.is_open, s.status as store_status, s.user_id as store_owner_id
         FROM products p
         JOIN stores s ON s.id = p.store_id
         LEFT JOIN subscription_plans sp ON sp.id = s.plan_id
@@ -243,6 +246,7 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
       subOrdersToCreate.push({
         store_id: storeId,
         store_name: group.store.store_name,
+        store_owner_id: group.store.store_owner_id,
         asaas_wallet_id: group.store.asaas_wallet_id ? String(group.store.asaas_wallet_id).trim() : '',
         index: subOrderIndex++,
         store_subtotal: Number(storeSubtotal.toFixed(2)),
@@ -255,7 +259,27 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
       });
     }
 
-    const orderGrandTotal = Number((orderTotalItems + orderTotalDelivery).toFixed(2));
+    let orderDiscount = 0;
+    let appliedCoupon: { id: string; code: string } | null = null;
+    if (coupon_code && String(coupon_code).trim()) {
+      const couponRes = await evaluateCouponForCart(db, {
+        rawCode: String(coupon_code),
+        storeGroups: subOrdersToCreate.map(s => ({
+          storeId: s.store_id,
+          subtotal: s.store_subtotal,
+          deliveryFee: s.delivery_fee
+        })),
+        userId: user?.id || null,
+        customerEmail: String(customer_email).trim().toLowerCase()
+      });
+      if (!couponRes.valid || !couponRes.coupon) {
+        return { status: 400, data: { error: couponRes.error || 'Cupom inválido.' } };
+      }
+      orderDiscount = couponRes.discountAmount;
+      appliedCoupon = { id: couponRes.coupon.id, code: couponRes.coupon.code };
+    }
+
+    const orderGrandTotal = Math.max(0.01, Number((orderTotalItems + orderTotalDelivery - orderDiscount).toFixed(2)));
     const orderId = 'ord_' + crypto.randomUUID().slice(0, 10);
     const orderCode = 'SDC-' + crypto.randomUUID().slice(0, 8).toUpperCase();
     const accessToken = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
@@ -393,15 +417,26 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
       pixQrBase64 = await generateLocalPixQrDataUrl(pixCode);
     }
 
+    if (appliedCoupon) {
+      const claimRes = await db
+        .prepare('UPDATE coupons SET used_count = used_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_active = 1 AND (usage_limit IS NULL OR used_count < usage_limit)')
+        .bind(appliedCoupon.id)
+        .run();
+      if ((claimRes.meta?.changes ?? 0) === 0) {
+        await rollbackStock();
+        return { status: 409, data: { error: 'Este cupom esgotou o limite de usos. Remova o cupom e tente novamente.' } };
+      }
+    }
+
     await db
       .prepare(`
         INSERT INTO orders (
           id, order_code, user_id, customer_name, customer_email, customer_phone, customer_cpf_cnpj,
           delivery_type, shipping_address_json, payment_method, payment_status,
           asaas_charge_id, asaas_invoice_url, pix_code, pix_qr_base64,
-          total_items, total_delivery_fee, total_discount, total_amount, notes,
+          total_items, total_delivery_fee, total_discount, total_amount, coupon_code, notes,
           access_token, access_token_expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .bind(
         orderId,
@@ -421,12 +456,22 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
         pixQrBase64 || null,
         Number(orderTotalItems.toFixed(2)),
         Number(orderTotalDelivery.toFixed(2)),
+        Number(orderDiscount.toFixed(2)),
         orderGrandTotal,
+        appliedCoupon?.code || null,
         notes || null,
         accessToken,
         accessTokenExpiresAt
       )
       .run();
+
+    if (appliedCoupon) {
+      await db
+        .prepare('INSERT INTO coupon_usages (id, coupon_id, order_id, user_id, discount_amount) VALUES (?, ?, ?, ?, ?)')
+        .bind('cu_' + crypto.randomUUID().slice(0, 10), appliedCoupon.id, orderId, user?.id || null, Number(orderDiscount.toFixed(2)))
+        .run()
+        .catch(() => {});
+    }
 
     for (const sub of subOrdersToCreate) {
       const subOrderId = 'subord_' + crypto.randomUUID().slice(0, 10);
@@ -492,6 +537,29 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
       }
     }
 
+    // Notify each merchant owner + customer
+    for (const sub of subOrdersToCreate) {
+      await createNotification(db, {
+        userId: sub.store_owner_id,
+        title: `Novo pedido ${orderCode}`,
+        message: `${String(customer_name).trim()} fez um pedido de R$ ${sub.store_subtotal.toFixed(2).replace('.', ',')} na loja ${sub.store_name}.`,
+        linkUrl: '/merchant'
+      });
+    }
+    if (user?.id) {
+      await createNotification(db, {
+        userId: user.id,
+        title: `Pedido ${orderCode} recebido!`,
+        message: `Total de R$ ${orderGrandTotal.toFixed(2).replace('.', ',')}. Acompanhe o status em Meus Pedidos.`,
+        linkUrl: `/pedido/${orderCode}`
+      });
+    }
+    await sendOrderEmailIfConfigured({
+      to: String(customer_email).trim().toLowerCase(),
+      subject: `Pedido ${orderCode} confirmado no Shop da Cidade`,
+      text: `Recebemos o seu pedido ${orderCode} no valor de R$ ${orderGrandTotal.toFixed(2).replace('.', ',')}. Obrigado por comprar no comércio local!`
+    });
+
     const orderCookie = buildCookieHeader(`${ORDER_COOKIE_PREFIX}${orderCode}`, accessToken, {
       maxAgeSeconds: 2 * 60 * 60,
       isHttps: Boolean(req.isHttps),
@@ -508,6 +576,8 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
         orderCode,
         totalItems: Number(orderTotalItems.toFixed(2)),
         totalDeliveryFee: Number(orderTotalDelivery.toFixed(2)),
+        totalDiscount: Number(orderDiscount.toFixed(2)),
+        couponCode: appliedCoupon?.code || null,
         totalAmount: orderGrandTotal,
         paymentMethod: payment_method,
         paymentStatus: initialPaymentStatus,

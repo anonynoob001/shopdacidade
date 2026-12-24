@@ -9,10 +9,12 @@ import {
   Package,
   ShieldCheck,
   ShoppingBag,
+  Star,
   Store
 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
+import { ReviewsSection } from '../components/ReviewsSection';
 import { TwoFactorQrCode } from '../components/TwoFactorQrCode';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, formatBRL, formatDateBR } from '../services/api';
@@ -42,6 +44,21 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
   const [twoFALoading, setTwoFALoading] = useState(false);
   const [twoFAFeedback, setTwoFAFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const [pendingReviews, setPendingReviews] = useState<any[]>([]);
+  const [reviewingTarget, setReviewingTarget] = useState<{ target_id: string; order_or_service_id: string; title: string } | null>(null);
+
+  const loadPendingReviews = useCallback(async () => {
+    if (!user) {
+      setPendingReviews([]);
+      return;
+    }
+    try {
+      const res = await apiRequest<{ pending: any[] }>('/api/reviews/my-pending');
+      setPendingReviews(res.pending || []);
+    } catch {
+      // ignore
+    }
+  }, [user]);
 
   useEffect(() => {
     async function loadOrders() {
@@ -59,7 +76,8 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
       }
     }
     loadOrders();
-  }, [user]);
+    loadPendingReviews();
+  }, [user, loadPendingReviews]);
 
   const handleStart2FA = async () => {
     setTwoFALoading(true);
@@ -342,6 +360,57 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
         )}
       </div>
 
+      {/* Pending Reviews Prompt */}
+      {pendingReviews.length > 0 && (
+        <div className="bg-amber-50/70 rounded-3xl border border-amber-200 p-5 space-y-3">
+          <div className="flex items-center gap-2 text-amber-900">
+            <Star className="w-4 h-4 fill-amber-400 text-amber-500" />
+            <h2 className="text-sm font-bold">Avalie suas compras entregues ({pendingReviews.length})</h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {pendingReviews.map(item => (
+              <button
+                key={`${item.target_id}:${item.order_or_service_id}`}
+                type="button"
+                onClick={() =>
+                  setReviewingTarget({
+                    target_id: item.target_id,
+                    order_or_service_id: item.order_or_service_id,
+                    title: item.title
+                  })
+                }
+                className="px-3.5 py-2 rounded-xl bg-white border border-amber-200 text-xs font-bold text-slate-900 hover:bg-amber-100/60 transition cursor-pointer"
+              >
+                Avaliar {item.title} · {item.subtitle}
+              </button>
+            ))}
+          </div>
+          {reviewingTarget && (
+            <div className="pt-2 space-y-2">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewingTarget(null);
+                    loadPendingReviews();
+                  }}
+                  className="text-xs font-semibold text-slate-600 hover:underline cursor-pointer"
+                >
+                  Fechar avaliação
+                </button>
+              </div>
+              <ReviewsSection
+                targetType="store"
+                targetId={reviewingTarget.target_id}
+                targetName={reviewingTarget.title}
+                orderOrServiceId={reviewingTarget.order_or_service_id}
+                title={`Avaliar ${reviewingTarget.title}`}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
       {isLoading ? (
         <div className="py-20 flex justify-center text-slate-400">
           <div className="w-8 h-8 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin" />
@@ -375,9 +444,14 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
                   <span className="text-[11px] text-slate-400 block mt-0.5">{formatDateBR(order.created_at)}</span>
                 </div>
 
-                <div className="text-right">
+                <div className="text-right tabular-nums">
                   <span className="text-xs text-slate-500 block">Total do Pedido:</span>
                   <span className="font-black text-lg text-[#0047F7]">{formatBRL(order.total_amount)}</span>
+                  {Number(order.total_discount || 0) > 0 && (
+                    <span className="text-[11px] font-semibold text-emerald-700 block">
+                      Desconto{order.coupon_code ? ` (${order.coupon_code})` : ''}: -{formatBRL(order.total_discount)}
+                    </span>
+                  )}
                 </div>
               </div>
 

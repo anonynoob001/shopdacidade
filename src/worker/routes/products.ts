@@ -74,7 +74,10 @@ export async function handleProductsRoutes(req: ApiRequest, db: DatabaseAdapter)
              p.image_url, p.sku, p.price, p.promotional_price, p.stock_quantity,
              p.variations_json, p.is_featured, p.weight_kg, p.created_at,
              s.name as store_name, s.slug as store_slug, s.neighborhood as store_neighborhood,
-             s.delivery_fee_base, s.delivery_time_min, c.name as category_name
+             s.delivery_fee_base, s.delivery_time_min, s.is_open as store_is_open,
+             s.opening_hours_json as store_opening_hours_json, c.name as category_name,
+             (SELECT ROUND(AVG(rating), 1) FROM reviews r WHERE r.target_type = 'product' AND r.target_id = p.id AND r.is_published = 1) as rating_average,
+             (SELECT COUNT(*) FROM reviews r WHERE r.target_type = 'product' AND r.target_id = p.id AND r.is_published = 1) as total_reviews
       FROM products p
       JOIN stores s ON s.id = p.store_id
       LEFT JOIN product_categories c ON c.id = p.category_id
@@ -107,22 +110,26 @@ export async function handleProductsRoutes(req: ApiRequest, db: DatabaseAdapter)
       return { status: 429, data: { error: 'Muitas requisições.' } };
     }
 
-    const id = prodMatch[1];
+    const idOrSlug = prodMatch[1];
     const product = await db
       .prepare(`
         SELECT p.id, p.store_id, p.category_id, p.name, p.slug, p.description,
                p.image_url, p.additional_images_json, p.sku, p.price, p.promotional_price,
                p.stock_quantity, p.variations_json, p.is_featured, p.weight_kg, p.created_at,
-               s.name as store_name, s.slug as store_slug, s.neighborhood as store_neighborhood,
-               s.delivery_fee_base, s.delivery_time_min, s.whatsapp as store_whatsapp,
-               s.free_delivery_minimum, s.accepts_delivery, s.accepts_pickup,
-               c.name as category_name
+               s.name as store_name, s.slug as store_slug, s.logo_url as store_logo_url,
+               s.neighborhood as store_neighborhood, s.delivery_fee_base, s.delivery_time_min,
+               s.whatsapp as store_whatsapp, s.free_delivery_minimum, s.accepts_delivery,
+               s.accepts_pickup, s.is_open as store_is_open, s.opening_hours_json as store_opening_hours_json,
+               c.name as category_name,
+               (SELECT ROUND(AVG(rating), 1) FROM reviews r WHERE r.target_type = 'product' AND r.target_id = p.id AND r.is_published = 1) as rating_average,
+               (SELECT COUNT(*) FROM reviews r WHERE r.target_type = 'product' AND r.target_id = p.id AND r.is_published = 1) as total_reviews,
+               (SELECT ROUND(AVG(rating), 1) FROM reviews r WHERE r.target_type = 'store' AND r.target_id = s.id AND r.is_published = 1) as store_rating
         FROM products p
         JOIN stores s ON s.id = p.store_id
         LEFT JOIN product_categories c ON c.id = p.category_id
-        WHERE p.id = ? AND p.is_active = 1 AND s.status = 'active'
+        WHERE (p.id = ? OR p.slug = ?) AND p.is_active = 1 AND s.status = 'active'
       `)
-      .bind(id)
+      .bind(idOrSlug, idOrSlug)
       .first<any>();
 
     if (!product) {
@@ -138,22 +145,42 @@ export async function handleProductsRoutes(req: ApiRequest, db: DatabaseAdapter)
     product.has_contact = hasContact;
     product.contact_requires_login = !user && hasContact;
 
-    const related = await db
-      .prepare(`
-        SELECT p.id, p.store_id, p.name, p.slug, p.image_url, p.price, p.promotional_price,
-               p.stock_quantity, s.name as store_name, s.slug as store_slug
-        FROM products p
-        JOIN stores s ON s.id = p.store_id
-        WHERE p.store_id = ? AND p.id != ? AND p.is_active = 1
-        LIMIT 4
-      `)
-      .bind(product.store_id, product.id)
-      .all();
+    const [related, reviewsRes] = await Promise.all([
+      db
+        .prepare(`
+          SELECT p.id, p.store_id, p.name, p.slug, p.image_url, p.price, p.promotional_price,
+                 p.stock_quantity, s.name as store_name, s.slug as store_slug
+          FROM products p
+          JOIN stores s ON s.id = p.store_id
+          WHERE p.store_id = ? AND p.id != ? AND p.is_active = 1
+          LIMIT 4
+        `)
+        .bind(product.store_id, product.id)
+        .all(),
+      db
+        .prepare(`
+          SELECT r.id, r.rating, r.comment, r.is_verified, r.created_at, u.name as user_name
+          FROM reviews r
+          LEFT JOIN users u ON u.id = r.user_id
+          WHERE r.target_type = 'product' AND r.target_id = ? AND r.is_published = 1
+          ORDER BY r.created_at DESC
+          LIMIT 20
+        `)
+        .bind(product.id)
+        .all()
+    ]);
 
     return {
       status: 200,
       headers: { 'Cache-Control': user ? 'private, max-age=30' : 'public, max-age=60' },
-      data: { product, related: related.results }
+      data: {
+        product,
+        related: related.results,
+        reviews: (reviewsRes.results || []).map((r: any) => ({
+          ...r,
+          user_name: r.user_name ? String(r.user_name).split(' ').slice(0, 2).join(' ') : 'Cliente'
+        }))
+      }
     };
   }
 

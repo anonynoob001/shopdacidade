@@ -3,6 +3,7 @@ import { DatabaseAdapter, getDb } from './db';
 import { runCronTasks } from './jobs/cron';
 import { handleAdminRoutes } from './routes/admin';
 import { handleAuthRoutes } from './routes/auth';
+import { handleCommunityRoutes } from './routes/community';
 import { handleDeliveriesRoutes } from './routes/deliveries';
 import { handleMediaRoutes } from './routes/media';
 import { handleOrdersRoutes } from './routes/orders';
@@ -171,6 +172,10 @@ export async function dispatchApiRequest(req: ApiRequest, db: DatabaseAdapter): 
     // 9. Asaas Payments routes
     const payRes = await handlePaymentsRoutes(req, db);
     if (payRes) return payRes;
+
+    // 9.5. Community routes (Reviews, Notifications, Favorites, Coupons)
+    const commRes = await handleCommunityRoutes(req, db);
+    if (commRes) return commRes;
 
     // 10. Admin routes (/api/admin/*)
     const adminRes = await handleAdminRoutes(req, db);

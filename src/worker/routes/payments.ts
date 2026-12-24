@@ -2,7 +2,13 @@
 import { DatabaseAdapter } from '../db';
 import { ApiRequest, requireVerifiedStaff2FA } from '../router';
 import { AsaasService, AsaasSplitRule, getAsaasConfig } from '../services/asaas';
-import { constantTimeEqual, encryptSecret, isMaskedPlaceholder, maskSecret } from '../services/secrets';
+import {
+  constantTimeEqual,
+  encryptSecret,
+  hasMasterSecretKeyConfigured,
+  isMaskedPlaceholder,
+  maskSecret
+} from '../services/secrets';
 import { ORDER_COOKIE_PREFIX } from '../utils/httpSecurity';
 import { isValidCpfOrCnpj, normalizeDigits } from '../utils/security';
 import { activateSubscriptionRecord } from './subscriptions';
@@ -31,6 +37,7 @@ export async function handlePaymentsRoutes(req: ApiRequest, db: DatabaseAdapter)
         defaultCommissionPercent: config.defaultCommissionPercent,
         apiKeyMasked: config.apiKey ? maskSecret(config.apiKey) : '',
         usingEnvKey: Boolean(config.usingEnvKey),
+        hasEncryptionKey: hasMasterSecretKeyConfigured(),
         webhookUrl: '/api/payments/webhook'
       }
     };
@@ -42,46 +49,77 @@ export async function handlePaymentsRoutes(req: ApiRequest, db: DatabaseAdapter)
     if (!check.ok) return check.response;
 
     const { apiKey, environment = 'sandbox', webhookToken, defaultCommissionPercent } = body || {};
+    const cleanKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+    const cleanWebhook = typeof webhookToken === 'string' ? webhookToken.trim() : '';
+    const wantsToSaveSecret =
+      Boolean(cleanKey && !isMaskedPlaceholder(cleanKey)) ||
+      Boolean(cleanWebhook && !isMaskedPlaceholder(cleanWebhook));
 
-    if (typeof apiKey === 'string') {
-      const cleanKey = apiKey.trim();
+    if (wantsToSaveSecret && !hasMasterSecretKeyConfigured()) {
+      return {
+        status: 400,
+        data: {
+          error:
+            'Chave mestra de criptografia (SECRETS_ENCRYPTION_KEY) não configurada no servidor. Na Cloudflare Pages, vá em Configurações > Variáveis de ambiente, crie a variável secreta SECRETS_ENCRYPTION_KEY (ou defina ASAAS_API_KEY diretamente lá) e faça um novo deploy.'
+        }
+      };
+    }
+
+    try {
       if (cleanKey && !isMaskedPlaceholder(cleanKey)) {
         const encryptedKey = await encryptSecret(cleanKey);
-        await db.prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('asaas_api_key', ?, CURRENT_TIMESTAMP)").bind(encryptedKey).run();
+        await db
+          .prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('asaas_api_key', ?, CURRENT_TIMESTAMP)")
+          .bind(encryptedKey)
+          .run();
       }
-    }
-    if (environment !== undefined) {
-      await db
-        .prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('asaas_environment', ?, CURRENT_TIMESTAMP)")
-        .bind(environment === 'production' ? 'production' : 'sandbox')
-        .run();
-    }
-    if (typeof webhookToken === 'string') {
-      const cleanWebhook = webhookToken.trim();
+      if (environment !== undefined) {
+        await db
+          .prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('asaas_environment', ?, CURRENT_TIMESTAMP)")
+          .bind(environment === 'production' ? 'production' : 'sandbox')
+          .run();
+      }
       if (cleanWebhook && !isMaskedPlaceholder(cleanWebhook)) {
         const encryptedWebhook = await encryptSecret(cleanWebhook);
-        await db.prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('asaas_webhook_token', ?, CURRENT_TIMESTAMP)").bind(encryptedWebhook).run();
+        await db
+          .prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('asaas_webhook_token', ?, CURRENT_TIMESTAMP)")
+          .bind(encryptedWebhook)
+          .run();
       }
-    }
-    if (defaultCommissionPercent !== undefined && !Number.isNaN(Number(defaultCommissionPercent))) {
-      await db
-        .prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('default_commission_rate', ?, CURRENT_TIMESTAMP)")
-        .bind(String(Math.max(0, Number(defaultCommissionPercent))))
-        .run();
-    }
+      if (defaultCommissionPercent !== undefined && !Number.isNaN(Number(defaultCommissionPercent))) {
+        await db
+          .prepare("INSERT OR REPLACE INTO platform_settings (key, value, updated_at) VALUES ('default_commission_rate', ?, CURRENT_TIMESTAMP)")
+          .bind(String(Math.max(0, Number(defaultCommissionPercent))))
+          .run();
+      }
 
-    const refreshed = await getAsaasConfig(db);
-    return {
-      status: 200,
-      data: {
-        success: true,
-        isConfigured: !!refreshed.apiKey && refreshed.apiKey.length > 10,
-        apiKeyMasked: refreshed.apiKey ? maskSecret(refreshed.apiKey) : '',
-        hasWebhookToken: !!refreshed.webhookToken,
-        webhookTokenMasked: refreshed.webhookToken ? maskSecret(refreshed.webhookToken) : '',
-        message: 'Configurações do Asaas salvas com criptografia no servidor!'
+      const refreshed = await getAsaasConfig(db);
+      return {
+        status: 200,
+        data: {
+          success: true,
+          isConfigured: !!refreshed.apiKey && refreshed.apiKey.length > 10,
+          apiKeyMasked: refreshed.apiKey ? maskSecret(refreshed.apiKey) : '',
+          hasWebhookToken: !!refreshed.webhookToken,
+          webhookTokenMasked: refreshed.webhookToken ? maskSecret(refreshed.webhookToken) : '',
+          usingEnvKey: Boolean(refreshed.usingEnvKey),
+          hasEncryptionKey: hasMasterSecretKeyConfigured(),
+          message: 'Configurações do Asaas salvas com criptografia no servidor!'
+        }
+      };
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('SECRETS_ENCRYPTION_KEY')) {
+        return { status: 400, data: { error: msg } };
       }
-    };
+      console.error('[Payments Config] Error saving Asaas settings:', err);
+      return {
+        status: 500,
+        data: {
+          error: 'Não foi possível gravar as configurações do Asaas no banco de dados. Verifique se o banco D1 está vinculado e atualizado.'
+        }
+      };
+    }
   }
 
   const computeOrderSplitRules = async (orderId: string): Promise<AsaasSplitRule[]> => {

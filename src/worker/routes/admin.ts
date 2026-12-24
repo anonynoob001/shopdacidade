@@ -279,51 +279,77 @@ export async function handleAdminRoutes(req: ApiRequest, db: DatabaseAdapter) {
   // POST /api/admin/settings
   if (method === 'POST' && path === '/api/admin/settings') {
     const settingsMap = body || {};
+
     for (const [key, rawValue] of Object.entries(settingsMap)) {
       if (key.endsWith('_configured') || key.endsWith('_masked')) continue;
-      const strVal = String(rawValue ?? '');
-
       if (SENSITIVE_SETTING_KEYS.has(key)) {
-        const trimmed = strVal.trim();
-        if (!trimmed || isMaskedPlaceholder(trimmed)) {
+        const trimmed = String(rawValue ?? '').trim();
+        if (trimmed && !isMaskedPlaceholder(trimmed) && !hasMasterSecretKeyConfigured()) {
+          return {
+            status: 400,
+            data: {
+              error:
+                'Chave mestra de criptografia (SECRETS_ENCRYPTION_KEY) não configurada no servidor. Configure SECRETS_ENCRYPTION_KEY nas variáveis de ambiente da Cloudflare Pages antes de salvar chaves secretas.'
+            }
+          };
+        }
+      }
+    }
+
+    try {
+      for (const [key, rawValue] of Object.entries(settingsMap)) {
+        if (key.endsWith('_configured') || key.endsWith('_masked')) continue;
+        const strVal = String(rawValue ?? '');
+
+        if (SENSITIVE_SETTING_KEYS.has(key)) {
+          const trimmed = strVal.trim();
+          if (!trimmed || isMaskedPlaceholder(trimmed)) {
+            continue;
+          }
+          const encrypted = await encryptSecret(trimmed);
+          await db
+            .prepare(`
+              INSERT OR REPLACE INTO platform_settings (key, value, updated_at)
+              VALUES (?, ?, CURRENT_TIMESTAMP)
+            `)
+            .bind(key, encrypted)
+            .run();
           continue;
         }
-        const encrypted = await encryptSecret(trimmed);
+
+        if (key === 'site_logo_url' && strVal.trim()) {
+          const checkImg = validateSafeExternalImageUrl(strVal.trim());
+          if (!checkImg.valid && !strVal.trim().startsWith('data:image/')) {
+            return { status: 400, data: { error: checkImg.error || 'URL do logotipo inválida.' } };
+          }
+        }
+
         await db
           .prepare(`
             INSERT OR REPLACE INTO platform_settings (key, value, updated_at)
             VALUES (?, ?, CURRENT_TIMESTAMP)
           `)
-          .bind(key, encrypted)
+          .bind(key, strVal)
           .run();
-        continue;
-      }
-
-      if (key === 'site_logo_url' && strVal.trim()) {
-        const checkImg = validateSafeExternalImageUrl(strVal.trim());
-        if (!checkImg.valid && !strVal.trim().startsWith('data:image/')) {
-          return { status: 400, data: { error: checkImg.error || 'URL do logotipo inválida.' } };
-        }
       }
 
       await db
         .prepare(`
-          INSERT OR REPLACE INTO platform_settings (key, value, updated_at)
-          VALUES (?, ?, CURRENT_TIMESTAMP)
+          INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
+          VALUES (?, ?, ?, 'UPDATE_SETTINGS', 'platform_settings', 'global', ?)
         `)
-        .bind(key, strVal)
+        .bind('log_' + crypto.randomUUID().slice(0, 8), user!.id, user!.name, JSON.stringify({ updatedKeys: Object.keys(settingsMap) }))
         .run();
+
+      return { status: 200, data: { success: true } };
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('SECRETS_ENCRYPTION_KEY')) {
+        return { status: 400, data: { error: msg } };
+      }
+      console.error('[Admin Settings] Error saving platform_settings:', err);
+      return { status: 500, data: { error: 'Erro ao gravar configurações no banco de dados.' } };
     }
-
-    await db
-      .prepare(`
-        INSERT INTO audit_logs (id, user_id, user_name, action, entity_type, entity_id, details_json)
-        VALUES (?, ?, ?, 'UPDATE_SETTINGS', 'platform_settings', 'global', ?)
-      `)
-      .bind('log_' + crypto.randomUUID().slice(0, 8), user!.id, user!.name, JSON.stringify({ updatedKeys: Object.keys(settingsMap) }))
-      .run();
-
-    return { status: 200, data: { success: true } };
   }
 
   // GET /api/admin/banners
