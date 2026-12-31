@@ -55,20 +55,35 @@ export async function getAsaasConfig(db: DatabaseAdapter): Promise<AsaasConfig> 
     db.prepare("SELECT value FROM platform_settings WHERE key = 'default_commission_rate'").first<{ value: string }>()
   ]);
 
-  const envApiKey = getEnvVar('ASAAS_API_KEY');
-  const dbApiKey = await decryptSecret(apiKeyRow?.value);
+  const envApiKey = getEnvVar('ASAAS_API_KEY').trim();
+  const dbApiKey = (await decryptSecret(apiKeyRow?.value)).trim();
   const finalApiKey = envApiKey || dbApiKey || '';
 
-  const envWebhook = getEnvVar('ASAAS_WEBHOOK_TOKEN');
-  const dbWebhook = await decryptSecret(webhookTokenRow?.value);
+  const envWebhook = getEnvVar('ASAAS_WEBHOOK_TOKEN').trim();
+  const dbWebhook = (await decryptSecret(webhookTokenRow?.value)).trim();
   const finalWebhook = envWebhook || dbWebhook || '';
 
   const envMode = getEnvVar('ASAAS_ENVIRONMENT');
-  const rawEnv = envMode || envRow?.value || 'sandbox';
+  const rawEnv = String(envMode || envRow?.value || 'sandbox')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .toLowerCase();
+
+  let environment: 'sandbox' | 'production' =
+    rawEnv === 'production' || rawEnv === 'prod' || rawEnv === 'producao' || rawEnv === 'produção'
+      ? 'production'
+      : 'sandbox';
+
+  // Ensure the Asaas endpoint always matches the key's real environment prefix
+  if (finalApiKey.startsWith('$aact_prod_')) {
+    environment = 'production';
+  } else if (finalApiKey.startsWith('$aact_hmlg_')) {
+    environment = 'sandbox';
+  }
 
   return {
     apiKey: finalApiKey,
-    environment: (rawEnv === 'production' ? 'production' : 'sandbox') as 'sandbox' | 'production',
+    environment,
     webhookToken: finalWebhook,
     defaultCommissionPercent: commissionRow ? parseFloat(commissionRow.value) : 8.0,
     usingEnvKey: Boolean(envApiKey)
@@ -97,7 +112,7 @@ export class AsaasService {
   private apiKey: string;
 
   constructor(config: AsaasConfig) {
-    this.apiKey = config.apiKey;
+    this.apiKey = (config.apiKey || '').trim();
     this.baseUrl = config.environment === 'production'
       ? 'https://api.asaas.com/v3'
       : 'https://sandbox.asaas.com/api/v3';
@@ -110,6 +125,7 @@ export class AsaasService {
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      'User-Agent': 'ShopDaCidade/1.0',
       access_token: this.apiKey,
       ...((options.headers as any) || {})
     };
