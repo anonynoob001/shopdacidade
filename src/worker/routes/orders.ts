@@ -114,8 +114,8 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
       return { status: 400, data: { error: 'CPF ou CNPJ informado é inválido.' } };
     }
 
-    if (payment_method === 'credit_card' && !isValidCpfOrCnpj(customer_cpf_cnpj)) {
-      return { status: 400, data: { error: 'Informe um CPF ou CNPJ válido para pagamento com cartão.' } };
+    if ((payment_method === 'credit_card' || payment_method === 'pix') && !isValidCpfOrCnpj(customer_cpf_cnpj)) {
+      return { status: 400, data: { error: 'Informe um CPF ou CNPJ válido para pagamento via Pix ou cartão.' } };
     }
 
     // 1. Fetch products & stores strictly from DB (ignore client-side prices/totals)

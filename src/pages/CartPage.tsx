@@ -186,9 +186,10 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
     }
 
     const cpfDigits = customerCpfCnpj.replace(/\D/g, '');
-    if (paymentMethod === 'credit_card' || cpfDigits.length > 0) {
+    const requiresOnlineCpf = paymentMethod === 'credit_card' || paymentMethod === 'pix';
+    if (requiresOnlineCpf || cpfDigits.length > 0) {
       if (!isValidCpfOrCnpjClient(cpfDigits)) {
-        setError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.');
+        setError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para pagamentos online.');
         return;
       }
     }
@@ -522,11 +523,11 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  CPF ou CNPJ {paymentMethod === 'credit_card' ? '*' : '(opcional)'}
+                  CPF ou CNPJ {paymentMethod === 'credit_card' || paymentMethod === 'pix' ? '*' : '(opcional)'}
                 </label>
                 <input
                   type="text"
-                  required={paymentMethod === 'credit_card'}
+                  required={paymentMethod === 'credit_card' || paymentMethod === 'pix'}
                   value={customerCpfCnpj}
                   onChange={e => setCustomerCpfCnpj(maskCpfCnpjInput(e.target.value))}
                   placeholder="000.000.000-00"

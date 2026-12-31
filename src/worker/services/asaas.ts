@@ -154,7 +154,20 @@ export class AsaasService {
       if (customer.email) {
         const search = await this.request<{ data: any[] }>(`/customers?email=${encodeURIComponent(customer.email)}`);
         if (search.data && search.data.length > 0) {
-          return search.data[0].id;
+          const existing = search.data[0];
+          const cleanDoc = customer.cpfCnpj ? customer.cpfCnpj.replace(/\D/g, '') : '';
+          if (cleanDoc && !existing.cpfCnpj) {
+            await this.request(`/customers/${existing.id}`, {
+              method: 'PUT',
+              body: JSON.stringify({
+                name: customer.name || existing.name,
+                cpfCnpj: cleanDoc,
+                phone: customer.phone || existing.phone,
+                mobilePhone: customer.phone || existing.mobilePhone
+              })
+            }).catch(() => {});
+          }
+          return existing.id;
         }
       }
     } catch {
