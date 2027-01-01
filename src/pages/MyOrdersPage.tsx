@@ -60,24 +60,50 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
     }
   }, [user]);
 
-  useEffect(() => {
-    async function loadOrders() {
-      if (!user) {
-        setIsLoading(false);
-        return;
-      }
-      try {
-        const res = await apiRequest<{ orders: Order[] }>('/api/orders/my-orders');
-        setOrders(res.orders || []);
-      } catch (err) {
-        console.error('Failed to load my orders:', err);
-      } finally {
-        setIsLoading(false);
-      }
+  const [lookupCode, setLookupCode] = useState('');
+  const [lookupEmail, setLookupEmail] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
+  const loadOrders = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const endpoint = user ? '/api/orders/my-orders' : '/api/orders/guest-orders';
+      const res = await apiRequest<{ orders: Order[] }>(endpoint);
+      setOrders(res.orders || []);
+    } catch (err) {
+      console.error('Failed to load orders:', err);
+    } finally {
+      setIsLoading(false);
     }
+  }, [user]);
+
+  useEffect(() => {
     loadOrders();
     loadPendingReviews();
-  }, [user, loadPendingReviews]);
+  }, [loadOrders, loadPendingReviews]);
+
+  const handleLookupOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLookupError(null);
+    setLookupLoading(true);
+    try {
+      const res = await apiRequest<{ success: boolean; orderCode: string }>('/api/orders/lookup', {
+        method: 'POST',
+        body: JSON.stringify({
+          orderCode: lookupCode.trim().toUpperCase(),
+          email: lookupEmail.trim().toLowerCase()
+        })
+      });
+      if (res?.orderCode) {
+        onNavigate('order-confirmation', res.orderCode);
+      }
+    } catch (err: any) {
+      setLookupError(err?.message || 'Não foi possível localizar o pedido. Confira o código e o e-mail.');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
 
   const handleStart2FA = async () => {
     setTwoFALoading(true);
@@ -149,24 +175,176 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onNavigate }) => {
       setTwoFAFeedback({ type: 'success', message: res.message || '2FA desativado.' });
       await refreshUser();
     } catch (err: any) {
-      setTwoFAFeedback({ type: 'error', message: err?.message || 'Não foi possível desativar o 2FA.' });
-    } finally {
       setTwoFALoading(false);
+      setTwoFAFeedback({ type: 'error', message: err?.message || 'Não foi possível desativar o 2FA.' });
+      return;
     }
+    setTwoFALoading(false);
   };
 
   if (!user) {
     return (
-      <div className="max-w-md mx-auto py-20 px-4 text-center space-y-4">
-        <Package className="w-12 h-12 text-slate-300 mx-auto" />
-        <h2 className="text-xl font-bold text-slate-900">Acesse sua conta para ver seus pedidos</h2>
-        <p className="text-xs text-slate-500">Faça login para acompanhar o status e entregas em Canaã.</p>
-        <button
-          onClick={() => openAuthModal('login')}
-          className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow transition cursor-pointer"
-        >
-          Entrar na Conta
-        </button>
+      <div className="max-w-5xl mx-auto px-4 py-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <button
+              onClick={() => onNavigate('home')}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1 mb-2 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Voltar para o início
+            </button>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+              Meus Pedidos
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              Pedidos feitos neste navegador aparecem aqui automaticamente, mesmo sem login.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openAuthModal('login')}
+              className="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs cursor-pointer transition"
+            >
+              Entrar
+            </button>
+            <button
+              type="button"
+              onClick={() => openAuthModal('register')}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer transition"
+            >
+              Criar Conta
+            </button>
+          </div>
+        </div>
+
+        {/* Lookup by code + email (works on any device even if cookies were cleared) */}
+        <form onSubmit={handleLookupOrder} className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs space-y-3">
+          <div>
+            <h2 className="text-sm font-extrabold text-slate-900">
+              Comprou em outro celular ou limpou o navegador?
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Consulte seu pedido a qualquer momento usando o código do pedido e o e-mail informado na compra.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              type="text"
+              required
+              value={lookupCode}
+              onChange={e => setLookupCode(e.target.value.toUpperCase())}
+              placeholder="Código (ex: SDC-A1B2C3D4)"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-slate-900 focus:bg-white focus:border-emerald-500 focus:outline-none"
+            />
+            <input
+              type="email"
+              required
+              value={lookupEmail}
+              onChange={e => setLookupEmail(e.target.value)}
+              placeholder="E-mail usado na compra"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:border-emerald-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={lookupLoading}
+              className="px-4 py-2.5 rounded-xl bg-[#0047F7] hover:bg-[#0038c7] text-white font-bold text-xs cursor-pointer transition disabled:opacity-50"
+            >
+              {lookupLoading ? 'Buscando...' : 'Buscar Pedido'}
+            </button>
+          </div>
+          {lookupError && (
+            <p className="text-xs font-semibold text-rose-600 flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              {lookupError}
+            </p>
+          )}
+        </form>
+
+        {isLoading ? (
+          <div className="py-16 flex justify-center text-slate-400">
+            <div className="w-8 h-8 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : orders.length === 0 ? (
+          <div className="py-14 text-center rounded-3xl bg-white border border-slate-200 p-8 space-y-3">
+            <Package className="w-12 h-12 text-slate-300 mx-auto" />
+            <h3 className="text-base font-bold text-slate-800">Nenhum pedido encontrado neste navegador</h3>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Use a busca acima com o código e e-mail da compra, ou entre na sua conta para ver pedidos antigos de outros aparelhos.
+            </p>
+            <div className="pt-2 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => openAuthModal('login')}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer"
+              >
+                Entrar na Conta
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('stores')}
+                className="px-5 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs cursor-pointer"
+              >
+                Ver Lojas
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Mostrando <strong>{orders.length}</strong> {orders.length === 1 ? 'pedido salvo' : 'pedidos salvos'} neste navegador. Crie uma conta quando quiser acessar de outros aparelhos e avaliar as lojas.
+              </span>
+              <button
+                type="button"
+                onClick={() => openAuthModal('register')}
+                className="font-bold text-emerald-700 hover:underline cursor-pointer shrink-0"
+              >
+                Criar conta grátis
+              </button>
+            </div>
+
+            {orders.map(order => (
+              <div key={order.id} className="bg-white rounded-3xl border border-slate-200/80 p-6 shadow-xs space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-extrabold text-base text-slate-900">{order.order_code}</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                        order.payment_status === 'confirmed' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {order.payment_status === 'confirmed' ? 'Pago' : 'Aguardando Pagamento'}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-400 block mt-0.5">{formatDateBR(order.created_at)}</span>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <span className="text-xs text-slate-500 block">Total do Pedido:</span>
+                    <span className="font-black text-lg text-[#0047F7]">{formatBRL(order.total_amount)}</span>
+                  </div>
+                </div>
+
+                <OrderTrackingTimeline
+                  status={order.payment_status === 'confirmed' ? (order.sub_orders?.[0]?.status || 'preparing') : 'pending'}
+                  deliveryType={order.delivery_type as any}
+                  estimatedTime="25-45 min"
+                  subOrderCode={order.order_code}
+                />
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('order-confirmation', order.order_code)}
+                    className="px-4 py-2 rounded-xl bg-[#0047F7] hover:bg-[#0038c7] text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-blue-500/20"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    {order.payment_status === 'confirmed' ? 'Ver Detalhes do Pedido' : 'Ver Pagamento / Pix'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }

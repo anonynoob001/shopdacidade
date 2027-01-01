@@ -56,8 +56,15 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
   const { method, path, query, headers, body, user } = req;
   const ip = req.clientIp || extractClientIp(headers || {});
 
-  // POST /api/orders (Create multi-store checkout order — 100% server-calculated pricing)
+  // POST /api/orders (Create multi-store checkout order — requires account, 100% server-calculated pricing)
   if (method === 'POST' && path === '/api/orders') {
+    if (!user) {
+      return {
+        status: 401,
+        data: { error: 'Entre na sua conta ou crie um cadastro gratuito para finalizar o pedido.' }
+      };
+    }
+
     const rl = await checkEndpointRateLimit(db, 'create_order', ip, 20, 60);
     if (!rl.allowed) {
       return { status: 429, data: { error: 'Muitas tentativas de pedido em sequência. Aguarde um minuto.' } };
@@ -283,7 +290,7 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
     const orderId = 'ord_' + crypto.randomUUID().slice(0, 10);
     const orderCode = 'SDC-' + crypto.randomUUID().slice(0, 8).toUpperCase();
     const accessToken = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
-    const accessTokenExpiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const accessTokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
     const asaasConfig = await getAsaasConfig(db);
     const hasAsaasGateway = Boolean(asaasConfig.apiKey && asaasConfig.apiKey.trim().length > 10);
@@ -561,7 +568,7 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
     });
 
     const orderCookie = buildCookieHeader(`${ORDER_COOKIE_PREFIX}${orderCode}`, accessToken, {
-      maxAgeSeconds: 2 * 60 * 60,
+      maxAgeSeconds: 7 * 24 * 60 * 60,
       isHttps: Boolean(req.isHttps),
       host: req.host,
       origin: req.origin
@@ -624,6 +631,122 @@ export async function handleOrdersRoutes(req: ApiRequest, db: DatabaseAdapter) {
     }
 
     return { status: 200, data: { orders } };
+  }
+
+  // GET /api/orders/guest-orders (Returns only orders authenticated by valid HttpOnly order cookies in this browser)
+  if (method === 'GET' && path === '/api/orders/guest-orders') {
+    const cookies = req.cookies || {};
+    const cookieEntries: Array<{ code: string; token: string }> = [];
+    for (const [key, value] of Object.entries(cookies)) {
+      if (key.startsWith(ORDER_COOKIE_PREFIX) && value) {
+        const code = key.slice(ORDER_COOKIE_PREFIX.length).trim();
+        if (/^[a-zA-Z0-9_-]+$/.test(code)) {
+          cookieEntries.push({ code, token: String(value) });
+        }
+      }
+    }
+
+    if (cookieEntries.length === 0) {
+      return { status: 200, headers: { 'Cache-Control': 'private, no-store' }, data: { orders: [] } };
+    }
+
+    const limitedEntries = cookieEntries.slice(0, 20);
+    const tokenByCode = new Map(limitedEntries.map(e => [e.code, e.token]));
+    const codes = limitedEntries.map(e => e.code);
+    const placeholders = codes.map(() => '?').join(',');
+
+    const { results: rawOrders } = await db
+      .prepare(`SELECT * FROM orders WHERE order_code IN (${placeholders}) ORDER BY created_at DESC`)
+      .bind(...codes)
+      .all<any>();
+
+    const validOrders: any[] = [];
+    for (const ord of rawOrders || []) {
+      const providedToken = tokenByCode.get(ord.order_code);
+      const tokenNotExpired =
+        !ord.access_token_expires_at || new Date(ord.access_token_expires_at).getTime() > Date.now();
+      if (!ord.access_token || !providedToken || !tokenNotExpired || !constantTimeEqual(providedToken, String(ord.access_token))) {
+        continue;
+      }
+
+      const { results: subOrders } = await db
+        .prepare(`
+          SELECT so.*, s.name as store_name, s.slug as store_slug, s.phone as store_phone
+          FROM sub_orders so
+          JOIN stores s ON s.id = so.store_id
+          WHERE so.order_id = ?
+        `)
+        .bind(ord.id)
+        .all();
+
+      for (const so of subOrders as any[]) {
+        const items = await db.prepare('SELECT * FROM order_items WHERE sub_order_id = ?').bind(so.id).all();
+        so.items = items.results;
+      }
+      ord.sub_orders = subOrders;
+      delete ord.access_token;
+      delete ord.access_token_expires_at;
+      delete ord.customer_cpf_cnpj;
+      validOrders.push(ord);
+    }
+
+    return { status: 200, headers: { 'Cache-Control': 'private, no-store' }, data: { orders: validOrders } };
+  }
+
+  // POST /api/orders/lookup (Recover a guest order using order_code + exact email, sets a fresh 7-day HttpOnly cookie)
+  if (method === 'POST' && path === '/api/orders/lookup') {
+    const rl = await checkEndpointRateLimit(db, 'order_lookup', ip, 10, 60);
+    if (!rl.allowed) {
+      return { status: 429, data: { error: 'Muitas tentativas em sequência. Aguarde um minuto e tente novamente.' } };
+    }
+
+    const rawCode = String(body?.orderCode || '').trim().toUpperCase();
+    const rawEmail = String(body?.email || '').trim().toLowerCase();
+
+    if (!rawCode || !isValidEmail(rawEmail)) {
+      return { status: 400, data: { error: 'Informe o código do pedido e o e-mail usado na compra.' } };
+    }
+
+    const order = await db
+      .prepare('SELECT * FROM orders WHERE UPPER(order_code) = ?')
+      .bind(rawCode)
+      .first<any>();
+
+    if (!order || !constantTimeEqual(String(order.customer_email || '').trim().toLowerCase(), rawEmail)) {
+      return { status: 404, data: { error: 'Não encontramos um pedido com esse código e e-mail.' } };
+    }
+
+    let accessToken = order.access_token ? String(order.access_token) : '';
+    const tokenExpired =
+      order.access_token_expires_at && new Date(order.access_token_expires_at).getTime() <= Date.now();
+    const newExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    if (!accessToken || tokenExpired) {
+      accessToken = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
+      await db
+        .prepare('UPDATE orders SET access_token = ?, access_token_expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .bind(accessToken, newExpiresAt, order.id)
+        .run();
+    } else {
+      await db
+        .prepare('UPDATE orders SET access_token_expires_at = ? WHERE id = ?')
+        .bind(newExpiresAt, order.id)
+        .run();
+    }
+
+    const orderCookie = buildCookieHeader(`${ORDER_COOKIE_PREFIX}${order.order_code}`, accessToken, {
+      maxAgeSeconds: 7 * 24 * 60 * 60,
+      isHttps: Boolean(req.isHttps),
+      host: req.host,
+      origin: req.origin
+    });
+
+    return {
+      status: 200,
+      headers: { 'Cache-Control': 'private, no-store' },
+      setCookies: [orderCookie],
+      data: { success: true, orderCode: order.order_code }
+    };
   }
 
   // GET /api/orders/:code (Protected by owner, store owner, 2FA-verified admin, or short-lived HttpOnly order cookie)

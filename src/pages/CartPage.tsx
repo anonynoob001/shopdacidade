@@ -27,7 +27,7 @@ interface CartPageProps {
 }
 
 export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
-  const { user } = useAuth();
+  const { user, openAuthModal } = useAuth();
   const { items, groups, totalItemCount, totalProductsAmount, totalDeliveryAmount, updateQuantity, removeItem, clearCart } = useCart();
 
   const [deliveryType, setDeliveryType] = useState<'delivery' | 'pickup'>('delivery');
@@ -175,6 +175,12 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
     e.preventDefault();
     setError(null);
 
+    if (!user) {
+      setError('Entre na sua conta ou crie um cadastro gratuito para finalizar seu pedido e acompanhar tudo em Meus Pedidos.');
+      openAuthModal('register');
+      return;
+    }
+
     if (!customerName.trim() || !customerEmail.trim() || !isValidPhoneBRClient(customerPhone)) {
       setError('Informe nome completo, e-mail válido e telefone/WhatsApp brasileiro com DDD.');
       return;
@@ -256,6 +262,35 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
           </p>
         )}
       </div>
+
+      {!user && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-blue-50 border border-blue-200 text-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-sm font-extrabold text-slate-900">
+              Entre ou crie sua conta para finalizar o pedido
+            </p>
+            <p className="text-xs text-slate-600">
+              Assim seu Pix, recibo e entrega ficam sempre salvos em <strong>Meus Pedidos</strong> em qualquer celular. Seu carrinho continua aqui intacto.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openAuthModal('login')}
+              className="px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs cursor-pointer transition"
+            >
+              Entrar
+            </button>
+            <button
+              type="button"
+              onClick={() => openAuthModal('register')}
+              className="px-4 py-2 rounded-xl bg-[#0047F7] hover:bg-[#0038c7] text-white font-bold text-xs cursor-pointer transition"
+            >
+              Criar Conta Grátis
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
@@ -754,17 +789,31 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              style={{
-                backgroundColor: 'var(--theme-accent)',
-                color: 'var(--theme-accent-text)'
-              }}
-              className="w-full py-3.5 rounded-xl hover:brightness-110 font-black text-sm tracking-wide shadow-lg transition active:scale-95 cursor-pointer disabled:opacity-50"
-            >
-              {isSubmitting ? 'Gerando Pedido...' : 'Confirmar e Fechar Pedido'}
-            </button>
+            {user ? (
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                style={{
+                  backgroundColor: 'var(--theme-accent)',
+                  color: 'var(--theme-accent-text)'
+                }}
+                className="w-full py-3.5 rounded-xl hover:brightness-110 font-black text-sm tracking-wide shadow-lg transition active:scale-95 cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting ? 'Gerando Pedido...' : 'Confirmar e Fechar Pedido'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openAuthModal('register')}
+                style={{
+                  backgroundColor: 'var(--theme-accent)',
+                  color: 'var(--theme-accent-text)'
+                }}
+                className="w-full py-3.5 rounded-xl hover:brightness-110 font-black text-sm tracking-wide shadow-lg transition active:scale-95 cursor-pointer"
+              >
+                Entrar ou Criar Conta para Finalizar
+              </button>
+            )}
 
             <div className="space-y-1 text-[10px] text-slate-400 text-center">
               <div className="flex items-center justify-center gap-1.5">
@@ -772,6 +821,9 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                 <span>Valores validados pelo servidor — proteção contra adulteração</span>
               </div>
               {cancellationPolicyText && <p>{cancellationPolicyText}</p>}
+              <p className="text-slate-300 pt-1">
+                Seu pedido fica sempre salvo na sua conta em <strong>Meus Pedidos</strong> para acompanhar de qualquer celular.
+              </p>
             </div>
           </div>
         </div>

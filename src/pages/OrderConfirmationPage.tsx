@@ -185,6 +185,11 @@ export const OrderConfirmationPage: React.FC<OrderConfirmationPageProps> = ({ or
             )}
             {' '}• Total: <strong>{formatBRL(order.total_amount)}</strong>
           </p>
+          {!user && (
+            <div className="mt-3 max-w-xl mx-auto p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900">
+              <strong>Pedido salvo neste navegador!</strong> Você pode fechar e voltar depois em <strong>Meus Pedidos</strong> mesmo sem criar conta. Guarde o código <strong className="font-mono">{order.order_code}</strong> caso queira acompanhar de outro celular.
+            </div>
+          )}
         </div>
 
         {/* Hosted Asaas Credit Card Checkout */}
